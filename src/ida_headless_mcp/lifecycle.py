@@ -1,7 +1,7 @@
 """Binary lifecycle state machine with Gunicorn-style arbiter supervisor.
 
 Each binary progresses through states:
-  REGISTERED -> ANALYZING -> READY -> ACTIVE -> INDEXED
+  REGISTERED -> READY -> ACTIVE -> INDEXED
 
 The Arbiter thread runs every 2s:
   1. Reaps dead worker processes
@@ -14,7 +14,6 @@ from __future__ import annotations
 import enum
 import json
 import os
-import platform
 import subprocess
 import sys
 import threading
@@ -31,10 +30,9 @@ ARBITER_TICK = 2.0       # seconds between supervisor ticks
 class BinaryState(enum.IntEnum):
     """Binary analysis lifecycle states, ordered by completeness."""
     REGISTERED = 0   # PE header parsed, workspace created
-    ANALYZING = 1    # idat64 -B running in background
-    READY = 2        # .i64 exists, not loaded in idalib
-    ACTIVE = 3       # idalib has .i64 loaded in-process
-    INDEXED = 4      # function index built and cached
+    READY = 1        # Workspace set up, ready to be indexed/worked on
+    ACTIVE = 2       # Worker active
+    INDEXED = 3      # function index built and cached
 
 
 @dataclass
@@ -69,13 +67,22 @@ class BinaryLifecycle:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> BinaryLifecycle:
         """Deserialize from dict."""
+        state_str = data["state"]
+        # Map deprecated ANALYZING state to READY
+        if state_str == "ANALYZING":
+            state_val = BinaryState.READY
+        else:
+            try:
+                state_val = BinaryState[state_str]
+            except KeyError:
+                state_val = BinaryState.REGISTERED
         return cls(
             binary_id=data["binary_id"],
             sha256=data["sha256"],
             original_path=data["original_path"],
             root_filename=data["root_filename"],
             size_bytes=data["size_bytes"],
-            state=BinaryState[data["state"]],
+            state=state_val,
             analyzer_pid=data.get("analyzer_pid"),
             decompile_worker_pid=data.get("decompile_worker_pid"),
             function_count=data.get("function_count", 0),
@@ -128,9 +135,9 @@ class LifecycleManager:
     def _arbiter_tick(self) -> None:
         """One supervisor cycle: reconcile, reap, spawn."""
         with self._state_lock:
-            # 0. Reconcile ANALYZING binaries
+            # 0. Reconcile REGISTERED binaries
             for lc in list(self._lifecycles.values()):
-                if lc.state == BinaryState.ANALYZING:
+                if lc.state == BinaryState.REGISTERED:
                     self._reconcile(lc)
 
             # 1. Reap dead workers and count crashes
@@ -381,34 +388,24 @@ class LifecycleManager:
     # ------------------------------------------------------------------
 
     def _start_analysis(self, lc: BinaryLifecycle) -> None:
-        """Spawn idat64 -B to pre-create .i64 in background."""
+        """Advance state to READY if workspace binary exists."""
         if lc.state >= BinaryState.READY:
             return
         workspace = self.cache_dir / lc.sha256 / "workspace"
-        workspace_binary = workspace / lc.root_filename
-        if not workspace_binary.exists():
-            return
-        i64 = workspace / f"{lc.root_filename}.i64"
-        if i64.exists():
+        workspace_binary = workspace / lc.root_filename if lc.root_filename else None
+
+        # If root_filename is not set or workspace binary doesn't exist, search workspace
+        if not workspace_binary or not workspace_binary.exists():
+            if workspace.exists():
+                candidates = [f for f in workspace.iterdir() if f.is_file() and f.suffix.lower() not in
+                              (".i64", ".idb", ".asm", ".id0", ".id1", ".id2", ".nam", ".til",
+                               ".json", ".jsonl", ".log", ".processing")]
+                if candidates:
+                    workspace_binary = candidates[0]
+                    lc.root_filename = workspace_binary.name
+
+        if workspace_binary and workspace_binary.exists():
             lc.state = BinaryState.READY
-            self._save(lc)
-            return
-        idat_name = "idat64.exe" if platform.system() == "Windows" else "idat"
-        idat = self.ida_dir / idat_name
-        if not idat.exists():
-            lc.error = f"{idat_name} not found in {self.ida_dir}"
-            self._save(lc)
-            return
-        try:
-            proc = subprocess.Popen(
-                [str(idat), "-A", "-B", str(workspace_binary)],
-                stdin=subprocess.DEVNULL,
-            )
-            lc.state = BinaryState.ANALYZING
-            lc.analyzer_pid = proc.pid
-            self._save(lc)
-        except OSError as exc:
-            lc.error = f"Failed to start idat64: {exc}"
             self._save(lc)
 
     def poll_analysis(self, binary_id: str) -> BinaryState:
@@ -426,23 +423,41 @@ class LifecycleManager:
     def _reconcile(self, lc: BinaryLifecycle) -> None:
         """Reconcile persisted state with filesystem reality."""
         workspace = self.cache_dir / lc.sha256 / "workspace"
-        i64_files = list(workspace.glob("*.i64")) if workspace.exists() else []
+        workspace_binary = workspace / lc.root_filename if lc.root_filename else None
 
-        if lc.state == BinaryState.ANALYZING:
-            if i64_files:
-                lc.state = BinaryState.READY
-                lc.analyzer_pid = None
+        # If root_filename is not set or workspace binary doesn't exist, search workspace
+        if not workspace_binary or not workspace_binary.exists():
+            if workspace.exists():
+                candidates = [f for f in workspace.iterdir() if f.is_file() and f.suffix.lower() not in
+                              (".i64", ".idb", ".asm", ".id0", ".id1", ".id2", ".nam", ".til",
+                               ".json", ".jsonl", ".log", ".processing")]
+                if candidates:
+                    workspace_binary = candidates[0]
+                    lc.root_filename = workspace_binary.name
+
+        index_path = self.cache_dir / lc.sha256 / "index.json"
+
+        if index_path.exists():
+            if lc.state < BinaryState.INDEXED:
+                lc.state = BinaryState.INDEXED
+                try:
+                    with open(index_path, encoding="utf-8") as f:
+                        idx_data = json.load(f)
+                    if isinstance(idx_data, list):
+                        lc.function_count = len(idx_data)
+                    elif isinstance(idx_data, dict):
+                        lc.function_count = len(idx_data.get("functions", {}))
+                except Exception:
+                    pass
                 self._save(lc)
-            elif lc.analyzer_pid is not None:
-                if not _pid_alive(lc.analyzer_pid):
-                    lc.state = BinaryState.REGISTERED
-                    lc.analyzer_pid = None
-                    self._save(lc)
-                    self._start_analysis(lc)
-        elif lc.state >= BinaryState.READY and not i64_files:
-            lc.state = BinaryState.REGISTERED
-            self._save(lc)
-            self._start_analysis(lc)
+        elif workspace_binary and workspace_binary.exists():
+            if lc.state < BinaryState.READY:
+                lc.state = BinaryState.READY
+                self._save(lc)
+        else:
+            if lc.state != BinaryState.REGISTERED:
+                lc.state = BinaryState.REGISTERED
+                self._save(lc)
 
     # ------------------------------------------------------------------
     # State promotion
@@ -454,26 +469,9 @@ class LifecycleManager:
         if lc is None:
             raise KeyError(f"Unknown binary_id: {binary_id}")
         self._reconcile(lc)
-        if lc.state == BinaryState.ANALYZING and target >= BinaryState.READY:
-            self._wait_for_analysis(lc, timeout=600)
         if lc.state < BinaryState.READY and target >= BinaryState.READY:
             self._start_analysis(lc)
-            self._wait_for_analysis(lc, timeout=600)
         return lc
-
-    def _wait_for_analysis(self, lc: BinaryLifecycle, timeout: float = 30) -> None:
-        """Block until .i64 appears or timeout. Default 30s, not 600s."""
-        workspace = self.cache_dir / lc.sha256 / "workspace"
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if list(workspace.glob("*.i64")):
-                lc.state = BinaryState.READY
-                lc.analyzer_pid = None
-                self._save(lc)
-                return
-            time.sleep(0.5)
-        lc.error = "Analysis timeout"
-        self._save(lc)
 
     # ------------------------------------------------------------------
     # Recovery on startup
