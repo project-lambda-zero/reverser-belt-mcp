@@ -3,12 +3,17 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .kuna_backend import KunaCLI
+    from .lief_backend import LiefBackend
 
 __all__ = [
     "FunctionIndexEntry",
     "FunctionIndex",
     "build_function_index",
+    "build_function_index_from_kuna",
 ]
 
 
@@ -169,6 +174,98 @@ def build_function_index() -> FunctionIndex:
                 string_refs=tuple(sorted(string_refs)),
             )
         )
+    return FunctionIndex(entries=entries)
+
+
+def build_function_index_from_kuna(
+    binary_path: str | Path,
+    kuna_cli: KunaCLI,
+    lief_backend: LiefBackend,
+) -> FunctionIndex:
+    """Build function index using Kuna decompiler inventory and LIEF metadata."""
+    path = Path(binary_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Binary not found: {path}")
+
+    # Get function list from Kuna
+    kuna_res = kuna_cli.functions(path)
+    kuna_funcs = kuna_res.get("functions", [])
+    # Sort functions by address to compute size by offset difference
+    kuna_funcs = sorted(kuna_funcs, key=lambda f: f.get("address", 0))
+
+    # Get imports and exports to identify library/thunk stubs
+    try:
+        imports = lief_backend.get_imports(path)
+    except Exception:
+        imports = []
+    try:
+        segments = lief_backend.get_segments(path)
+    except Exception:
+        segments = []
+
+    import_names = {imp["name"].lower() for imp in imports if imp.get("name")}
+
+    entries: list[FunctionIndexEntry] = []
+    for idx, f in enumerate(kuna_funcs):
+        addr = f.get("address", 0)
+        name = f.get("name", f"sub_{addr:x}")
+
+        # Calculate size_bytes via segment boundaries and next function address
+        sec_end = None
+        for seg in segments:
+            seg_start = seg.get("virtual_address", 0)
+            seg_size = seg.get("virtual_size", 0)
+            if seg_start <= addr < seg_start + seg_size:
+                sec_end = seg_start + seg_size
+                break
+
+        next_addr = None
+        if idx + 1 < len(kuna_funcs):
+            next_addr = kuna_funcs[idx + 1].get("address", 0)
+
+        if next_addr is not None and next_addr > addr:
+            if sec_end is not None and sec_end > addr:
+                size_bytes = min(next_addr - addr, sec_end - addr)
+            else:
+                size_bytes = next_addr - addr
+        else:
+            if sec_end is not None and sec_end > addr:
+                size_bytes = sec_end - addr
+            else:
+                size_bytes = 0
+
+        if size_bytes < 0:
+            size_bytes = 0
+
+        name_lower = name.lower()
+        # Heuristics for thunks and library functions
+        is_thunk = (
+            name_lower.startswith("j_") or
+            name_lower.startswith("__imp_") or
+            name_lower.endswith("@plt") or
+            "thunk" in name_lower
+        )
+        is_library = (
+            is_thunk or
+            name_lower in import_names or
+            name_lower.startswith("_") or
+            name_lower in {"maincrtstartup", "wmaincrtstartup", "dllmaincrtstartup", "tmaincrtstartup"}
+        )
+
+        entries.append(
+            FunctionIndexEntry(
+                address=addr,
+                name=name,
+                size_bytes=size_bytes,
+                cyclomatic_complexity=1,  # baseline complexity
+                is_thunk=is_thunk,
+                is_library=is_library,
+                callers=(),
+                callees=(),
+                string_refs=(),
+            )
+        )
+
     return FunctionIndex(entries=entries)
 
 
