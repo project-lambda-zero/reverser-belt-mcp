@@ -482,3 +482,185 @@ def test_detect_crypto_primitives_success():
     assert "ChaCha20_sigma" in mgr_types
     assert "Base64_alphabet" in mgr_types
 
+
+def test_detect_anti_analysis_success():
+    """Verify that detect_anti_analysis successfully identifies evasive techniques."""
+    mgr = IDABinarySessionManager.__new__(IDABinarySessionManager)
+    binary_id = "b_test_binary"
+    mgr._active_binary_id = binary_id
+    mgr._require = lambda bid: mgr._records[bid]
+
+    mgr._records = {
+        binary_id: BinaryRecord(
+            binary_id=binary_id,
+            path=Path("fake_binary.exe"),
+            sha256="fake_sha",
+            size_bytes=1000,
+            format="PE",
+            arch="x64",
+            bits=64,
+            entry_points=[],
+            function_count=1,
+            segment_count=1,
+            imports_count=1,
+            exports_count=0,
+            strings_count=1,
+            mitigations={},
+            sections=[],
+            active=False,
+            root_filename="fake_binary.exe",
+            analysis_ready=True,
+        )
+    }
+
+    # Create mock index
+    e1 = FunctionIndexEntry(
+        address=0x1000,
+        name="sub_1000",
+        size_bytes=100,
+        cyclomatic_complexity=3,
+        is_thunk=False,
+        is_library=False,
+        callers=(),
+        callees=("IsDebuggerPresent",), # Anti-debug API
+        string_refs=(),
+    )
+    mgr._indices = {
+        binary_id: FunctionIndex(entries=[e1])
+    }
+
+    # Mock lifecycle
+    class StubLC:
+        state = BinaryState.INDEXED
+
+    class StubLifecycle:
+        def get(self, bid):
+            return StubLC()
+        def _reconcile(self, lc):
+            pass
+
+    mgr._lifecycle = StubLifecycle()
+    mgr._ensure_indexed = lambda bid: None
+
+    # Stub imports
+    mgr.imports = lambda bid: {
+        "imports": [
+            {"name": "CreateToolhelp32Snapshot", "library": "kernel32.dll", "address": "0x4000", "ordinal": 0} # Process enumeration API
+        ]
+    }
+
+    # Mock PEReader to return anti-vm strings
+    class MockPEReader:
+        def __init__(self, path):
+            pass
+        def iter_strings(self):
+            return [
+                {"address": "0x4010", "section": ".rdata", "encoding": "ascii", "length": 6, "value": "vmware"}, # Anti-VM string
+            ]
+
+    with patch("ida_headless_mcp.session_detection.PEReader", MockPEReader):
+        result = mgr.detect_anti_analysis(binary_id)
+
+    assert result["binary_id"] == binary_id
+    assert result["techniques_detected"] == 3 # anti_debug_api, process_enumeration, vm_detection_strings
+    assert result["verdict"] == "evasive"
+
+    techniques = {t["technique"]: t for t in result["techniques"]}
+    assert "anti_debug_api" in techniques
+    assert "vm_detection_strings" in techniques
+    assert "process_enumeration" in techniques
+
+
+def test_classify_strings_success():
+    """Verify that classify_strings correctly classifies string references by format."""
+    mgr = IDABinarySessionManager.__new__(IDABinarySessionManager)
+    binary_id = "b_test_binary"
+    mgr._active_binary_id = binary_id
+    mgr._require = lambda bid: mgr._records[bid]
+
+    mgr._records = {
+        binary_id: BinaryRecord(
+            binary_id=binary_id,
+            path=Path("fake_binary.exe"),
+            sha256="fake_sha",
+            size_bytes=1000,
+            format="PE",
+            arch="x64",
+            bits=64,
+            entry_points=[],
+            function_count=1,
+            segment_count=1,
+            imports_count=1,
+            exports_count=0,
+            strings_count=1,
+            mitigations={},
+            sections=[],
+            active=False,
+            root_filename="fake_binary.exe",
+            analysis_ready=True,
+        )
+    }
+
+    # Create mock index
+    e1 = FunctionIndexEntry(
+        address=0x1000,
+        name="sub_1000",
+        size_bytes=100,
+        cyclomatic_complexity=3,
+        is_thunk=False,
+        is_library=False,
+        callers=(),
+        callees=(),
+        string_refs=("some_function_ref_string",),
+    )
+    mgr._indices = {
+        binary_id: FunctionIndex(entries=[e1])
+    }
+
+    # Mock lifecycle
+    class StubLC:
+        state = BinaryState.INDEXED
+
+    class StubLifecycle:
+        def get(self, bid):
+            return StubLC()
+        def _reconcile(self, lc):
+            pass
+
+    mgr._lifecycle = StubLifecycle()
+    mgr._ensure_indexed = lambda bid: None
+
+    # Mock PEReader to return different formats of strings
+    class MockPEReader:
+        def __init__(self, path):
+            pass
+        def iter_strings(self):
+            return [
+                {"address": "0x4010", "section": ".rdata", "encoding": "ascii", "length": 20, "value": "http://example.com/c2"},
+                {"address": "0x4020", "section": ".rdata", "encoding": "ascii", "length": 12, "value": "192.168.1.50"},
+                {"address": "0x4030", "section": ".rdata", "encoding": "ascii", "length": 15, "value": "HKLM\\Software\\Run"},
+                {"address": "0x4040", "section": ".rdata", "encoding": "ascii", "length": 25, "value": "C:\\Windows\\system32\\cmd.exe"},
+                {"address": "0x4050", "section": ".rdata", "encoding": "ascii", "length": 45, "value": "aGVsbG8gd29ybGQgZnJvbSBtZXRhY29kZXIgYmFzZTY0IHN0cmluZw=="},
+            ]
+
+    with patch("ida_headless_mcp.session_detection.PEReader", MockPEReader):
+        result = mgr.classify_strings(binary_id, limit=10)
+
+    assert result["binary_id"] == binary_id
+    assert result["total_unique_strings"] == 6 # 5 from PEReader + 1 from e1.string_refs
+    assert result["total_classified"] == 5
+
+    categories = result["categories"]
+    assert "urls" in categories
+    assert "ip_addresses" in categories
+    assert "registry_paths" in categories
+    assert "file_paths" in categories
+    assert "base64_candidates" in categories
+
+    assert categories["urls"] == ["http://example.com/c2"]
+    assert categories["ip_addresses"] == ["192.168.1.50"]
+    assert categories["registry_paths"] == ["HKLM\\Software\\Run"]
+    assert categories["file_paths"] == ["C:\\Windows\\system32\\cmd.exe"]
+    assert categories["base64_candidates"] == ["aGVsbG8gd29ybGQgZnJvbSBtZXRhY29kZXIgYmFzZTY0IHN0cmluZw=="]
+
+

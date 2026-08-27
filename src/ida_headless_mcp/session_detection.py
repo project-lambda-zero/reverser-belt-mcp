@@ -14,8 +14,38 @@ from ._resolve import _normalize_api_name, _resolve_address
 from .guards import requires
 from .hexrays_analysis import decompile_cfunc, query_ctree_calls
 from .lifecycle import BinaryState
+from .pe_reader import PEReader
 
 __all__ = ["DetectionMixin"]
+
+
+def _get_all_strings(rec: Any, index: Any) -> set[str]:
+    import re
+
+    unique_strings = set()
+    try:
+        reader = PEReader(rec.path)
+        for hit in reader.iter_strings():
+            unique_strings.add(hit["value"])
+    except Exception:
+        # Fallback strings extraction for ELF or non-PE binaries
+        try:
+            data = rec.path.read_bytes()
+            for m in re.finditer(b'[\x20-\x7E\x09\x0A\x0D]{4,}', data):
+                try:
+                    val = m.group(0).decode('ascii')
+                    unique_strings.add(val)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    # Also merge any string references extracted from decompiler/functions index
+    for e in index.entries:
+        if not e.is_thunk and not e.is_library:
+            unique_strings.update(e.string_refs)
+
+    return unique_strings
 
 
 class DetectionMixin:
@@ -763,14 +793,16 @@ class DetectionMixin:
     def detect_anti_analysis(self, binary_id: str) -> dict[str, Any]:
         """Detect anti-debug, anti-VM, and anti-sandbox techniques."""
         index = self._indices[binary_id]
+        rec = self._require(binary_id)
 
         all_apis: set[str] = set()
-        all_strings: set[str] = set()
         for e in index.entries:
             if not e.is_thunk:
                 for c in e.callees:
                     all_apis.add(_normalize_api_name(c))
-                all_strings.update(s.lower() for s in e.string_refs)
+        
+        all_strings = {s.lower() for s in _get_all_strings(rec, index)}
+
         # Also scan import table directly
         try:
             imp_data = self.imports(binary_id)
@@ -847,12 +879,9 @@ class DetectionMixin:
         import re
 
         index = self._indices[binary_id]
+        rec = self._require(binary_id)
 
-        all_strings: list[str] = []
-        for e in index.entries:
-            if not e.is_thunk and not e.is_library:
-                all_strings.extend(e.string_refs)
-        unique_strings = sorted(set(all_strings))
+        unique_strings = sorted(_get_all_strings(rec, index))
 
         url_re = re.compile(r'https?://\S+', re.IGNORECASE)
         ip_re = re.compile(r'^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?$')
