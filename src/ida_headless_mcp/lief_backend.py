@@ -118,3 +118,124 @@ class LiefBackend:
                 })
 
         return results
+
+    @staticmethod
+    def get_segments(binary_path: str | Path) -> list[dict[str, Any]]:
+        """Get segments/sections of a PE or ELF binary.
+
+        Args:
+            binary_path: Path to the PE or ELF binary.
+
+        Returns:
+            A list of segment dictionaries, each containing keys:
+            "name", "virtual_address", "virtual_size", "raw_size", "permissions".
+        """
+        path = Path(binary_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"Binary not found: {path}")
+
+        binary = lief.parse(str(path))
+        if binary is None:
+            raise ValueError(f"Invalid binary or unsupported format: {path}")
+
+        results: list[dict[str, Any]] = []
+
+        if isinstance(binary, lief.PE.Binary):
+            imagebase = binary.optional_header.imagebase
+            for section in binary.sections:
+                chars = section.characteristics
+                perm = 0
+                if chars & 0x40000000:
+                    perm |= 4  # Read
+                if chars & 0x80000000:
+                    perm |= 2  # Write
+                if chars & 0x20000000:
+                    perm |= 1  # Execute
+
+                results.append({
+                    "name": section.name,
+                    "virtual_address": imagebase + section.virtual_address,
+                    "virtual_size": section.virtual_size,
+                    "raw_size": section.sizeof_raw_data,
+                    "permissions": perm,
+                })
+
+        elif isinstance(binary, lief.ELF.Binary):
+            for section in binary.sections:
+                flags = int(section.flags)
+                perm = 4  # Default to read-only for mapped sections
+                if flags & 1:  # SHF_WRITE
+                    perm |= 2
+                if flags & 4:  # SHF_EXECINSTR
+                    perm |= 1
+
+                is_nobits = section.type == lief.ELF.Section.TYPE.NOBITS
+                raw_size = 0 if is_nobits else section.size
+
+                results.append({
+                    "name": section.name,
+                    "virtual_address": section.virtual_address,
+                    "virtual_size": section.size,
+                    "raw_size": raw_size,
+                    "permissions": perm,
+                })
+
+        return results
+
+    @staticmethod
+    def get_mitigations(binary_path: str | Path) -> dict[str, bool]:
+        """Get security mitigations for a PE or ELF binary.
+
+        Args:
+            binary_path: Path to the PE or ELF binary.
+
+        Returns:
+            A dictionary with keys:
+            "ASLR", "DEP/NX", "CFG", "SafeSEH", "Authenticode".
+        """
+        path = Path(binary_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"Binary not found: {path}")
+
+        binary = lief.parse(str(path))
+        if binary is None:
+            raise ValueError(f"Invalid binary or unsupported format: {path}")
+
+        mitigations = {
+            "ASLR": False,
+            "DEP/NX": False,
+            "CFG": False,
+            "SafeSEH": False,
+            "Authenticode": False,
+        }
+
+        if isinstance(binary, lief.PE.Binary):
+            opt = binary.optional_header
+            dll_chars = opt.dll_characteristics
+
+            # ASLR / Dynamic Base
+            mitigations["ASLR"] = bool(dll_chars & 0x0040)
+
+            # DEP/NX / NX Compat
+            mitigations["DEP/NX"] = bool(dll_chars & 0x0100)
+
+            # CFG / Control Flow Guard
+            mitigations["CFG"] = bool(dll_chars & 0x4000)
+
+            # SafeSEH (only 32-bit PE uses SafeSEH)
+            if binary.header.machine != lief.PE.Header.MACHINE_TYPES.AMD64:
+                if binary.has_configuration:
+                    config = binary.load_configuration
+                    se_handler_count = getattr(config, "se_handler_count", 0)
+                    seh_functions = getattr(config, "seh_functions", [])
+                    mitigations["SafeSEH"] = se_handler_count > 0 or len(seh_functions) > 0
+
+            # Authenticode
+            mitigations["Authenticode"] = binary.has_signatures
+
+        elif isinstance(binary, lief.ELF.Binary):
+            mitigations["ASLR"] = getattr(binary, "is_pie", False)
+            mitigations["DEP/NX"] = getattr(binary, "has_nx", False)
+
+        return mitigations
+
