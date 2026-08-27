@@ -112,83 +112,62 @@ def run_worker(sha256: str, cache_dir: Path, idle_timeout: int = 900) -> None:
 
     # Start background heartbeat thread -- writes every 2s regardless of main thread
     global _current_phase, _current_request
-    _current_phase = "bootstrapping_idalib"
+    _current_phase = "bootstrapping_kuna"
     stop_heartbeat = threading.Event()
     hb_thread = threading.Thread(
         target=_heartbeat_thread, args=(sha_dir, stop_heartbeat), daemon=True,
     )
     hb_thread.start()
 
-    # Bootstrap IDA
+    # Initialize Kuna and LIEF
     src_dir = Path(__file__).resolve().parent.parent
     if str(src_dir) not in sys.path:
         sys.path.insert(0, str(src_dir))
 
-    from ida_headless_mcp.bootstrap import bootstrap_ida
-    from ida_headless_mcp.config import load_settings
-
-    settings = load_settings()
-    ida_mod = bootstrap_ida(settings)
+    from ida_headless_mcp.kuna_backend import KunaCLI
+    from ida_headless_mcp.lief_backend import LiefBackend
 
     try:
-        ida_mod.enable_console_messages(False)
-    except (AttributeError, TypeError, RuntimeError):
-        pass  # Optional API, not all IDA builds expose it
-
-    # Clean stale locks
-    for ext in ('.id0', '.id1', '.id2', '.nam', '.til'):
-        stale = workspace / (binary_path.name + ext)
-        if stale.exists():
-            try:
-                stale.unlink()
-            except OSError:
-                pass  # Lock file may not exist or be held by another process
-
-    # Open database
-    _current_phase = "loading_database"
-    print(f"[worker] calling open_database({binary_path})", file=sys.stderr, flush=True)
-    rc = ida_mod.open_database(str(binary_path), True)
-    print(f"[worker] open_database returned rc={rc}", file=sys.stderr, flush=True)
-    if rc != 0:
-        _update_state(sha_dir, error=f"open_database failed with code {rc}")
+        kuna_cli = KunaCLI()
+        # Verify kuna binary is found/accessible
+        kuna_path = kuna_cli.kuna_path
+        print(f"[worker] Kuna backend initialized. Path: {kuna_path}", file=sys.stderr, flush=True)
+    except Exception as exc:
+        _update_state(sha_dir, error=f"Kuna initialization failed: {exc}")
         stop_heartbeat.set()
         sys.exit(1)
 
-    import ida_funcs
-    import ida_hexrays
+    lief_backend = LiefBackend()
 
-    print(f"[worker] calling init_hexrays_plugin", file=sys.stderr, flush=True)
-    ida_hexrays.init_hexrays_plugin()
-    print(f"[worker] hexrays init done", file=sys.stderr, flush=True)
-
-    # Update state to ACTIVE
-    func_count = ida_funcs.get_func_qty()
-    _update_state(sha_dir, state="ACTIVE", function_count=func_count,
-                  worker_pid=__import__("os").getpid())
-    print(f"[worker] ready: {func_count} functions", file=sys.stderr, flush=True)
-    # Build index if not cached -- protected against CFF crash
+    # Build index if not cached -- using Kuna and LIEF via cache_generator
     index_path = sha_dir / 'index.json'
     if not index_path.exists():
         _current_phase = 'building_index'
-        print(f'[worker] building index for {func_count} functions...', file=sys.stderr, flush=True)
+        print('[worker] building index and cache...', file=sys.stderr, flush=True)
         try:
-            from ida_headless_mcp.function_index import build_function_index
-            index = build_function_index()
-            print(f'[worker] index built, saving...', file=sys.stderr, flush=True)
-            index.save(index_path)
-            _update_state(sha_dir, state='INDEXED', function_count=func_count)
-            print(f'[worker] index saved', file=sys.stderr, flush=True)
-        except (RuntimeError, OSError, MemoryError, SystemError) as exc:
-            # idalib can crash on CFF-heavy binaries during function iteration.
-            # Continue without index -- tools that need it will get 'no index' error.
-            print(f'[worker] index build FAILED (continuing without index): {exc}',
+            from ida_headless_mcp.cache_generator import generate_cache
+            generate_cache(binary_path, cache_dir, sha256, kuna_cli, lief_backend)
+            print('[worker] index and cache generated successfully', file=sys.stderr, flush=True)
+        except Exception as exc:
+            print(f'[worker] cache generation FAILED (continuing): {exc}',
                   file=sys.stderr, flush=True)
-            _update_state(sha_dir, state='READY', function_count=func_count,
-                          error=f'Index build failed: {exc}')
+            _update_state(sha_dir, error=f'Cache generation failed: {exc}')
+
+    # Load function count from the index
+    index_data = _load_index_data(sha_dir)
+    func_count = len(index_data)
+
+    # Transition to INDEXED or READY state
+    if index_path.exists():
+        _update_state(sha_dir, state='INDEXED', function_count=func_count,
+                      worker_pid=__import__("os").getpid())
+    else:
+        _update_state(sha_dir, state='READY', function_count=func_count,
+                      worker_pid=__import__("os").getpid())
 
     # Main loop: process requests from queue
     _current_phase = "idle"
-    print(f"[worker] entering main loop", file=sys.stderr, flush=True)
+    print("[worker] entering main loop", file=sys.stderr, flush=True)
     decompile_dir = sha_dir / "decompile"
     decompile_dir.mkdir(parents=True, exist_ok=True)
     results_dir = sha_dir / "results"
@@ -239,10 +218,6 @@ def run_worker(sha256: str, cache_dir: Path, idle_timeout: int = 900) -> None:
             sha_dir,
         )
         if had_mutations:
-            # Wait for IDA autoanalysis to finish after mutations
-            # before processing read requests (decompile, xrefs, etc.)
-            import ida_auto
-            ida_auto.auto_wait()
             processed = True
         processed |= _consume_queue(
             queue_path,
@@ -320,69 +295,40 @@ def _dispatch_request(req, sha_dir, decompile_dir, patterns_dir, results_dir, ge
 
 def _handle_decompile(req, decompile_dir, current_gen):
     """Decompile one function, write to cache with generation stamp."""
-    import ida_funcs
-    import ida_hexrays
-    import ida_name
-
     target = req.get("target", "")
-    ea = _resolve(target)
+    ea = _resolve(target, decompile_dir.parent)
     if ea is None:
         return
     cache_file = decompile_dir / f"0x{ea:x}.json"
     if cache_file.exists():
         return
-    func = ida_funcs.get_func(ea)
-    if func is None:
-        return
+
     try:
-        cfunc = ida_hexrays.decompile(func.start_ea)
-        pseudocode = str(cfunc)
-        # If Hex-Rays returned None, retry with CFF microcode optimizer
-        if pseudocode == 'None':
-            print(f'[binary_worker] Hex-Rays returned None at 0x{ea:x}, trying CFF optimizer',
-                  file=sys.stderr, flush=True)
-            try:
-                from ida_headless_mcp.hexrays_cff import decompile_cff
-                cff_pseudo = decompile_cff(func.start_ea, max_lines=req.get('max_lines', 200))
-                if cff_pseudo and cff_pseudo != 'None':
-                    pseudocode = cff_pseudo
-                    print(f'[binary_worker] CFF optimizer succeeded at 0x{ea:x}',
-                          file=sys.stderr, flush=True)
-                else:
-                    # Last resort: delete+recreate function to force stack reanalysis
-                    # (ENTER 0xFFFF,0xFF creates 16MB stack frame that persists after NOP patching)
-                    print(f'[binary_worker] Trying function reanalysis at 0x{ea:x}',
-                          file=sys.stderr, flush=True)
-                    import ida_auto
-                    func_start = func.start_ea
-                    func_end = func.end_ea
-                    ida_funcs.del_func(func_start)
-                    ida_auto.auto_mark_range(func_start, func_end, ida_auto.AU_CODE)
-                    ida_auto.auto_wait()
-                    ida_funcs.add_func(func_start, func_end)
-                    ida_auto.auto_wait()
-                    func2 = ida_funcs.get_func(func_start)
-                    if func2:
-                        cfunc2 = ida_hexrays.decompile(func2.start_ea)
-                        if cfunc2 and str(cfunc2) != 'None':
-                            pseudocode = str(cfunc2)
-                            print(f'[binary_worker] Reanalysis succeeded at 0x{ea:x}',
-                                  file=sys.stderr, flush=True)
-                        else:
-                            print(f'[binary_worker] Reanalysis also failed at 0x{ea:x}',
-                                  file=sys.stderr, flush=True)
-            except (ImportError, RuntimeError, OSError) as cff_exc:
-                print(f'[binary_worker] CFF optimizer error at 0x{ea:x}: {cff_exc}',
-                      file=sys.stderr, flush=True)
+        binary_path = _find_binary_path(decompile_dir.parent)
+        index_data = _load_index_data(decompile_dir.parent)
+        func_entry = None
+        for item in index_data:
+            addr_str = item.get("address", "")
+            if addr_str.startswith("0x") and int(addr_str, 16) == ea:
+                func_entry = item
+                break
+
+        name = func_entry.get("name", f"sub_{ea:x}") if func_entry else f"sub_{ea:x}"
+        size_bytes = func_entry.get("size_bytes", 0) if func_entry else 0
+
+        from ida_headless_mcp.kuna_backend import KunaCLI
+        kuna = KunaCLI()
+        pseudocode = kuna.decompile_function(binary_path, ea)
+
         lines = pseudocode.splitlines()
         max_lines = req.get('max_lines', 200)
         truncated = len(lines) > max_lines
         if truncated:
             lines = lines[:max_lines]
         result = {
-            'address': f'0x{func.start_ea:x}',
-            'name': ida_name.get_ea_name(func.start_ea),
-            'size_bytes': func.size(),
+            'address': f'0x{ea:x}',
+            'name': name,
+            'size_bytes': size_bytes,
             'pseudocode': '\n'.join(lines),
             'line_count': len(lines),
             'truncated': truncated,
@@ -390,12 +336,11 @@ def _handle_decompile(req, decompile_dir, current_gen):
             'generation': current_gen,
         }
         _atomic_write(cache_file, json.dumps(result, indent=2))
-        name = ida_name.get_ea_name(func.start_ea)
         if name:
             name_file = decompile_dir / f'{name}.json'
             if not name_file.exists():
                 _atomic_write(name_file, json.dumps(result, indent=2))
-    except (RuntimeError, OSError, MemoryError, SystemError, ValueError, TypeError) as exc:
+    except Exception as exc:
         # Cache the failure so we don't retry forever
         fail_result = {
             'address': f'0x{ea:x}',
@@ -485,52 +430,15 @@ def _handle_tool(req, sha_dir, results_dir, current_gen):
 
 
 def _handle_mutation(req, sha_dir, gen, write_results_dir, decompile_dir):
-    """Apply a write mutation to the IDA database."""
-    import ida_name
-
+    """Apply a write mutation (unsupported with Kuna backend)."""
     ticket_id = req.get("ticket_id", "")
     mutation_type = req.get("type", "")
-    params = req.get("params", {})
-    result = {"ticket_id": ticket_id, "type": mutation_type, "status": "applied"}
-    invalidated: list[str] = []
-
-    try:
-        if mutation_type == "rename_function":
-            ea = int(params["address"], 16)
-            ida_name.set_name(ea, params["new_name"])
-            index_data = _load_index_data(sha_dir)
-            from ida_headless_mcp.mutations import invalidate_for_rename
-            invalidated = invalidate_for_rename(sha_dir, params["address"], index_data)
-
-        elif mutation_type == "set_comment":
-            import ida_bytes
-            ea = int(params["address"], 16)
-            ida_bytes.set_cmt(ea, params["comment"], False)
-            from ida_headless_mcp.mutations import invalidate_for_comment
-            invalidated = invalidate_for_comment(sha_dir, params["address"])
-
-        elif mutation_type == "patch_bytes":
-            import ida_bytes
-            import ida_auto
-            ea = int(params["address"], 16)
-            data = bytes.fromhex(params["hex_bytes"])
-            ida_bytes.patch_bytes(ea, data)
-            # Tell IDA to re-analyze the patched region
-            ida_auto.plan_range(ea, ea + len(data))
-            index_data = _load_index_data(sha_dir)
-            from ida_headless_mcp.mutations import invalidate_for_patch
-            invalidated = invalidate_for_patch(sha_dir, params["address"], index_data)
-
-        new_gen = gen.bump()
-        result["generation"] = new_gen
-        result["invalidated"] = invalidated
-    except (RuntimeError, OSError, ValueError, TypeError, KeyError,
-            AttributeError, IndexError, MemoryError) as exc:
-        # IDA API errors (ida_bytes, ida_name) surface as RuntimeError or OSError.
-        # KeyError/ValueError from malformed params. MemoryError from huge patches.
-        result['status'] = 'error'
-        result['error'] = f'{type(exc).__name__}: {exc}'
-
+    result = {
+        "ticket_id": ticket_id,
+        "type": mutation_type,
+        "status": "error",
+        "error": "Mutations are not supported on the Kuna decompiler backend."
+    }
     if ticket_id:
         result_file = write_results_dir / f"{ticket_id}.json"
         _atomic_write(result_file, json.dumps(result, indent=2))
@@ -543,9 +451,6 @@ def _build_session_stub(sha_dir: Path):
     session methods to work. The binary is already loaded in this process,
     so the lifecycle stub always reports INDEXED state.
     """
-    import ida_funcs
-    import ida_segment
-
     from ida_headless_mcp.config import load_settings
     from ida_headless_mcp.function_index import FunctionIndex
     from ida_headless_mcp.lifecycle import BinaryLifecycle, BinaryState
@@ -564,28 +469,46 @@ def _build_session_stub(sha_dir: Path):
             root_filename = _state.get("root_filename", "")
         except (ValueError, OSError):
             pass  # State file unreadable/malformed; proceed with empty root_filename
-    binary_path = sha_dir / "workspace" / root_filename if root_filename else sha_dir / "workspace"
 
-    # Build section list from IDA segments
+    binary_path = sha_dir / "workspace" / root_filename if root_filename else sha_dir / "workspace"
+    if not binary_path.is_file():
+        try:
+            binary_path = _find_binary_path(sha_dir)
+        except Exception:
+            pass
+
+    # Build section list from LIEF segments
     sections = []
-    seg = ida_segment.get_first_seg()
-    while seg:
-        sections.append({
-            "name": ida_segment.get_segm_name(seg) or "",
-            "start": f"0x{seg.start_ea:x}",
-            "end": f"0x{seg.end_ea:x}",
-            "size": seg.size(),
-            "perm": seg.perm,
-        })
-        seg = ida_segment.get_next_seg(seg.start_ea)
+    try:
+        from ida_headless_mcp.lief_backend import LiefBackend
+        lief_backend = LiefBackend()
+        lief_segs = lief_backend.get_segments(binary_path)
+        for seg in lief_segs:
+            va = seg.get("virtual_address", 0)
+            sz = seg.get("virtual_size", 0)
+            sections.append({
+                "name": seg.get("name") or "",
+                "start": f"0x{va:x}",
+                "end": f"0x{va + sz:x}",
+                "size": sz,
+                "perm": seg.get("permissions", 0),
+            })
+    except Exception as exc:
+        print(f"[worker] get_segments failed: {exc}", file=sys.stderr, flush=True)
 
     # Build mitigations from PE headers if available
     mitigations = {}
     try:
-        import ida_entry
-        mitigations["has_entry"] = ida_entry.get_entry_qty() > 0
-    except ImportError:
-        pass  # ida_entry not available in all IDA builds; mitigations stays empty
+        from ida_headless_mcp.lief_backend import LiefBackend
+        lief_backend = LiefBackend()
+        mitigations = lief_backend.get_mitigations(binary_path)
+        # Add has_entry by checking if entry points exist in lief
+        import lief
+        binary = lief.parse(str(binary_path))
+        if binary is not None:
+            mitigations["has_entry"] = bool(binary.entrypoint != 0)
+    except Exception as exc:
+        print(f"[worker] get_mitigations failed: {exc}", file=sys.stderr, flush=True)
 
     mgr = IDABinarySessionManager.__new__(IDABinarySessionManager)
     mgr.settings = settings
@@ -598,7 +521,7 @@ def _build_session_stub(sha_dir: Path):
         binary_id=binary_id, path=binary_path,
         sha256=sha, size_bytes=binary_path.stat().st_size if binary_path.is_file() else 0,
         format="", arch="", bits=64,
-        entry_points=[], function_count=ida_funcs.get_func_qty(),
+        entry_points=[], function_count=len(_load_index_data(sha_dir)),
         segment_count=len(sections), imports_count=0, exports_count=0,
         strings_count=0, mitigations=mitigations, sections=sections,
         active=True, root_filename=root_filename, analysis_ready=True,
@@ -628,10 +551,20 @@ def _build_session_stub(sha_dir: Path):
     if index_path.exists():
         mgr._indices[binary_id] = FunctionIndex.load(index_path)
     else:
-        from ida_headless_mcp.function_index import build_function_index
-        idx = build_function_index()
-        idx.save(index_path)
-        mgr._indices[binary_id] = idx
+        from ida_headless_mcp.function_index import build_function_index_from_kuna
+        from ida_headless_mcp.kuna_backend import KunaCLI
+        from ida_headless_mcp.lief_backend import LiefBackend
+        try:
+            kuna_cli = KunaCLI()
+            lief_backend = LiefBackend()
+            idx = build_function_index_from_kuna(binary_path, kuna_cli, lief_backend)
+            idx.save(index_path)
+            mgr._indices[binary_id] = idx
+        except Exception as exc:
+            # Let's create an empty FunctionIndex to avoid crashing
+            print(f"[worker] stub failed to build function index: {exc}", file=sys.stderr, flush=True)
+            idx = FunctionIndex(entries=[])
+            mgr._indices[binary_id] = idx
 
     return mgr
 
@@ -647,19 +580,37 @@ def _load_index_data(sha_dir: Path) -> list:
         return []
 
 
-def _resolve(address_or_name: str) -> int | None:
-    """Resolve an address or symbol name to an effective address, or None."""
-    import ida_idaapi
-    import ida_name
+def _find_binary_path(sha_dir: Path) -> Path:
+    workspace = sha_dir / "workspace"
+    if platform.system() == "Windows":
+        candidates = list(workspace.glob("*.exe")) + list(workspace.glob("*.EXE"))
+    else:
+        candidates = [f for f in workspace.iterdir() if f.is_file()]
+    # Exclude IDA artifact files
+    candidates = [f for f in candidates if f.suffix.lower() not in
+                  (".i64", ".idb", ".asm", ".id0", ".id1", ".id2", ".nam", ".til",
+                   ".json", ".jsonl", ".log", ".processing")]
+    if not candidates:
+        raise FileNotFoundError("No binary found in workspace")
+    return candidates[0]
 
+
+def _resolve(address_or_name: str, sha_dir: Path) -> int | None:
+    """Resolve an address or symbol name to an effective address, or None."""
     target = address_or_name.strip()
     if target.startswith(("0x", "0X")):
         return int(target, 16)
     try:
         return int(target)
     except ValueError:
-        ea = ida_name.get_name_ea(ida_idaapi.BADADDR, target)
-        return None if ea == ida_idaapi.BADADDR else ea
+        index_data = _load_index_data(sha_dir)
+        target_lower = target.lower()
+        for item in index_data:
+            if item.get("name", "").lower() == target_lower:
+                addr_str = item.get("address", "")
+                if addr_str.startswith("0x"):
+                    return int(addr_str, 16)
+        return None
 
 
 def _update_state(sha_dir: Path, **updates: Any) -> None:
@@ -697,7 +648,7 @@ def main() -> int:
 
     try:
         run_worker(args.sha256, Path(args.cache_dir), args.idle_timeout)
-    except (RuntimeError, OSError, MemoryError, SystemError, ValueError, KeyError) as exc:
+    except (RuntimeError, OSError, MemoryError, SystemError, ValueError, KeyError):
         import traceback
         traceback.print_exc(file=sys.stderr)
         sys.stderr.flush()
