@@ -129,3 +129,87 @@ def test_capa_scan_success():
     assert ctx["address"] == "0x1000"
     assert ctx["size"] == 100
     assert "GetProcAddress" in ctx["other_callees"]
+
+
+def test_classify_behavior_success():
+    """Verify that classify_behavior correctly maps APIs using data/api_categories.json."""
+    mgr = IDABinarySessionManager.__new__(IDABinarySessionManager)
+    binary_id = "b_test_binary"
+    mgr._active_binary_id = binary_id
+    mgr._require = lambda bid: mgr._records[bid]
+
+    mgr._records = {
+        binary_id: BinaryRecord(
+            binary_id=binary_id,
+            path=Path("fake_binary.exe"),
+            sha256="fake_sha",
+            size_bytes=1000,
+            format="PE",
+            arch="x64",
+            bits=64,
+            entry_points=[],
+            function_count=1,
+            segment_count=1,
+            imports_count=1,
+            exports_count=0,
+            strings_count=1,
+            mitigations={},
+            sections=[],
+            active=False,
+            root_filename="fake_binary.exe",
+            analysis_ready=True,
+        )
+    }
+
+    # Create mock index with some callees
+    e1 = FunctionIndexEntry(
+        address=0x1000,
+        name="sub_1000",
+        size_bytes=100,
+        cyclomatic_complexity=3,
+        is_thunk=False,
+        is_library=False,
+        callers=(),
+        callees=("CreateProcessW",),
+        string_refs=(),
+    )
+    mgr._indices = {
+        binary_id: FunctionIndex(entries=[e1])
+    }
+
+    # Mock lifecycle
+    class StubLC:
+        state = BinaryState.INDEXED
+
+    class StubLifecycle:
+        def get(self, bid):
+            return StubLC()
+        def _reconcile(self, lc):
+            pass
+
+    mgr._lifecycle = StubLifecycle()
+    mgr._ensure_indexed = lambda bid: None
+
+    # Stub imports
+    mgr.imports = lambda bid: {
+        "imports": [
+            {"name": "InternetOpenUrlA", "library": "wininet.dll", "address": "0x4000", "ordinal": 0}
+        ]
+    }
+
+    # Mock category database loader
+    mock_categories = {
+        "c2_networking": ["InternetOpenUrlA", "HttpSendRequest"],
+        "process_create": ["CreateProcessW", "WinExec"]
+    }
+
+    with patch("ida_headless_mcp.api_tracer._load_categories", return_value=mock_categories):
+        result = mgr.classify_behavior(binary_id)
+
+    assert result["binary_id"] == binary_id
+    assert result["categories_detected"] == 2
+    assert "c2_networking" in result["behaviors"]
+    assert "process_create" in result["behaviors"]
+    assert result["behaviors"]["c2_networking"] == ["InternetOpenUrlA"]
+    assert result["behaviors"]["process_create"] == ["CreateProcessW"]
+    assert result["total_apis_matched"] == 2

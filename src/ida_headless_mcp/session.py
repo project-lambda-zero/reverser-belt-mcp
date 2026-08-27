@@ -7,29 +7,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ._resolve import _resolve_address
 from .bootstrap import bootstrap_ida
 from .config import Settings
-from .diff import diff_binary_indexes, diff_function_payloads
 from .function_index import FunctionIndex, build_function_index
 from .guards import requires
-from .hexrays_analysis import (
-    decompile_cfunc,
-    get_argument_names,
-    get_hexrays_warnings,
-    get_microcode_text,
-    microcode_def_use,
-    microcode_value_ranges,
-    pseudocode_slice,
-    query_ctree_call_sequences,
-    query_ctree_calls,
-    query_ctree_unchecked_calls,
-    trace_ctree_dataflow,
-)
 from .lifecycle import BinaryState, LifecycleManager
-from .session_proof import ProofMixin
 from .session_analysis import AnalysisMixin
-from ._resolve import _resolve_address
 from .session_detection import DetectionMixin
+from .session_proof import ProofMixin
 
 __all__ = ["BinaryRecord", "IDABinarySessionManager"]
 
@@ -391,42 +377,47 @@ class IDABinarySessionManager(ProofMixin, AnalysisMixin, DetectionMixin):
             "xrefs": refs,
         }
 
-    @requires(BinaryState.ACTIVE)
+    @requires(None)
     def imports(self, binary_id: str) -> dict[str, Any]:
         """List all imported symbols grouped by library module."""
-        import ida_nalt
+        rec = self._require(binary_id)
+        from .lief_backend import LiefBackend
 
-        results: list[dict[str, Any]] = []
+        try:
+            lief_imports = LiefBackend.get_imports(rec.path)
+        except Exception as exc:
+            return {"binary_id": binary_id, "total": 0, "imports": [], "error": str(exc)}
 
-        for i in range(ida_nalt.get_import_module_qty()):
-            module_name = ida_nalt.get_import_module_name(i)
-
-            def _cb(ea: int, name: str | None, ordinal: int) -> bool:
-                results.append(
-                    {
-                        "address": f"0x{ea:x}",
-                        "name": name or f"ordinal_{ordinal}",
-                        "ordinal": ordinal,
-                        "library": module_name,
-                    }
-                )
-                return True
-
-            ida_nalt.enum_import_names(i, _cb)
+        results = []
+        for imp in lief_imports:
+            results.append(
+                {
+                    "address": f"0x{imp['address']:x}",
+                    "name": imp["name"],
+                    "ordinal": imp["ordinal"],
+                    "library": imp["dll"],
+                }
+            )
         return {"binary_id": binary_id, "total": len(results), "imports": results}
 
-    @requires(BinaryState.ACTIVE)
+    @requires(None)
     def exports(self, binary_id: str) -> dict[str, Any]:
         """List all exported symbols for the binary."""
-        import idautils
+        rec = self._require(binary_id)
+        from .lief_backend import LiefBackend
+
+        try:
+            lief_exports = LiefBackend.get_exports(rec.path)
+        except Exception as exc:
+            return {"binary_id": binary_id, "total": 0, "exports": [], "error": str(exc)}
 
         results = [
             {
-                "address": f"0x{ea:x}",
-                "name": name,
-                "ordinal": ordn,
+                "address": f"0x{exp['address']:x}",
+                "name": exp["name"],
+                "ordinal": exp["ordinal"],
             }
-            for _idx, ordn, ea, name in idautils.Entries()
+            for exp in lief_exports
         ]
         return {"binary_id": binary_id, "total": len(results), "exports": results}
 

@@ -8,7 +8,6 @@ the core class.
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from ._resolve import _normalize_api_name, _resolve_address
@@ -277,7 +276,6 @@ class DetectionMixin:
         import ida_name
         import ida_ua
         import idaapi
-        import idautils
 
         MIN_BB_BYTE_COUNT = 4
 
@@ -551,6 +549,7 @@ class DetectionMixin:
     ) -> dict[str, Any]:
         """Detect network protocol state machine patterns."""
         import ida_funcs
+
         from .hexrays_analysis import decompile_cfunc
         from .recovery import detect_protocol_state_machine
         ea = _resolve_address(address_or_name)
@@ -598,6 +597,7 @@ class DetectionMixin:
     def detect_obfuscation(self, binary_id: str, address_or_name: str) -> dict[str, Any]:
         """Detect obfuscation techniques in a function."""
         import ida_funcs
+
         from .detection import detect_obfuscation
         from .hexrays_analysis import decompile_cfunc, get_microcode_text
 
@@ -618,6 +618,7 @@ class DetectionMixin:
         """Detect known crypto constants and patterns in the binary."""
         import ida_bytes
         import ida_segment
+
         from .detection import detect_crypto_primitives
 
         # Gather data sections
@@ -657,77 +658,36 @@ class DetectionMixin:
         """Map imported APIs to ATT&CK-aligned behavioral categories."""
         self._require(binary_id)
         index = self._indices[binary_id]
+        from .api_tracer import _load_categories
 
-        # Collect normalized API names from callees AND import table
-        all_apis: set[str] = set()
+        categories = _load_categories()
+
+        # Collect normalized -> original mapping from callees AND import table
+        all_apis: dict[str, str] = {}
         for e in index.entries:
             if not e.is_thunk:
                 for c in e.callees:
-                    all_apis.add(_normalize_api_name(c))
+                    all_apis[_normalize_api_name(c)] = c
         try:
             imp_data = self.imports(binary_id)
             for imp in imp_data.get('imports', []):
-                all_apis.add(_normalize_api_name(imp['name']))
+                name = imp['name']
+                all_apis[_normalize_api_name(name)] = name
         except (RuntimeError, ValueError):
             # imports() may fail if the binary isn't fully loaded; behavioral
             # categorization still works on the callee-derived API set alone.
             pass
 
-        # Normalize the dictionary keys too
-        categories = {
-            'c2_networking': {
-                'internetopenurl', 'internetopen', 'internetconnect',
-                'httpsendrequest', 'httpopenrequest', 'internetreadfile',
-                'urldownloadtofile', 'wininet', 'winhttpopenrequest',
-                'wsastartup', 'socket', 'connect', 'send', 'recv',
-                'gethostbyname', 'getaddrinfo', 'dnsquery',
-            },
-            'persistence': {
-                'regsetvalue', 'regcreatekey',
-                'createservice', 'changeserviceconfig2',
-                'schtaskcreate', 'copyfile', 'movefile',
-                'writeprocessmemory', 'setwindowshookex',
-            },
-            'execution': {
-                'createprocess', 'shellexecute',
-                'system', 'popen', 'winexec',
-                'createremotethread', 'ntcreatethreadex',
-                'virtualalloc', 'virtualprotect',
-            },
-            'credential_access': {
-                'credssp', 'logonuser', 'lsaenumeratelogonsessions',
-                'cryptunprotectdata', 'credread',
-            },
-            'defense_evasion': {
-                'ntunmapviewofsection', 'zwunmapviewofsection',
-                'virtualprotect',
-                'setthreadcontext', 'ntsetinformationthread',
-                'deleteservice', 'deletefile',
-                'movefile', 'cryptencrypt',
-            },
-            'discovery': {
-                'getsysteminfo', 'getcomputername', 'getusername',
-                'getversionex', 'getadaptersinfo',
-                'enumprocesses', 'process32first', 'process32next',
-                'createtoolhelp32snapshot', 'gettokeninformation',
-                'lookupaccountsid', 'netuserenum', 'netshareenum',
-            },
-            'exfiltration': {
-                'ftpputfile', 'internetwritefile', 'httpsendrequest',
-                'writefile', 'sendto', 'transmitfile',
-            },
-            'privilege_escalation': {
-                'adjusttokenprivileges', 'openprocesstoken',
-                'lookupprivilegevalue', 'impersonateloggedonuser',
-                'ntquerysysteminformation',
-            },
-        }
-
         results: dict[str, list[str]] = {}
         for category, apis in categories.items():
-            hits = sorted(all_apis & apis)
-            if hits:
-                results[category] = hits
+            # Normalize the category APIs for lookup
+            cat_apis_norm = {_normalize_api_name(api) for api in apis}
+
+            # Find matching APIs
+            hits_norm = all_apis.keys() & cat_apis_norm
+            if hits_norm:
+                # Use the original name found in the binary
+                results[category] = sorted(all_apis[h] for h in hits_norm)
 
         return {
             "binary_id": binary_id,
