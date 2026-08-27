@@ -87,6 +87,7 @@ def detect_crypto_primitives(
     data_bytes: list[tuple[int, bytes]],
     function_entries: list[dict[str, Any]],
     string_refs: list[str],
+    decompiled_funcs: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Detect known cryptographic primitives in data and code.
 
@@ -94,6 +95,7 @@ def detect_crypto_primitives(
         data_bytes: List of (address, bytes) from data sections.
         function_entries: Function index entries with callees/size.
         string_refs: All string references in the binary.
+        decompiled_funcs: Dict mapping function addresses/names to decompiled pseudocode.
 
     Returns:
         Dict with detected primitives and their locations.
@@ -203,6 +205,86 @@ def detect_crypto_primitives(
                 "confidence": "high",
             })
 
+    # Scan decompiled function bodies for constants and string signatures
+    decompiled_funcs = decompiled_funcs or {}
+    for func_key, code in decompiled_funcs.items():
+        # Avoid duplicate scanning of mapped functions (keep address clean)
+        if not func_key.startswith("0x"):
+            continue
+
+        constants = _extract_constants_from_code(code)
+
+        for sig in sigs:
+            # Try to match ASCII signature in the decompiled code
+            hex_str = sig["bytes"].replace(" ", "")
+            if len(hex_str) % 2 != 0:
+                hex_str = hex_str[:-1]
+            try:
+                pattern = bytes.fromhex(hex_str)
+            except ValueError:
+                continue
+
+            if len(pattern) >= 4 and all(32 <= x <= 126 for x in pattern):
+                try:
+                    sig_str = pattern.decode("ascii")
+                    if sig_str.lower() in code.lower():
+                        prim_type = sig["name"]
+                        algo = sig["algo"]
+                        if not any(p["type"] == prim_type and p["address"] == func_key for p in primitives):
+                            primitives.append({
+                                "type": prim_type,
+                                "algorithm": algo,
+                                "address": func_key,
+                                "confidence": "high",
+                            })
+                        continue
+                except Exception:
+                    pass
+
+            # Try to match numeric constants from the signature
+            sig_words = _parse_sig_to_words(sig)
+            if not sig_words:
+                continue
+
+            matches = sum(1 for w_set in sig_words if any(w in constants for w in w_set))
+            threshold = max(1, len(sig_words) // 2)
+            if matches >= threshold:
+                prim_type = sig["name"]
+                algo = sig["algo"]
+                if not any(p["type"] == prim_type and p["address"] == func_key for p in primitives):
+                    primitives.append({
+                        "type": prim_type,
+                        "algorithm": algo,
+                        "address": func_key,
+                        "confidence": "high" if matches == len(sig_words) else "medium",
+                    })
+
+    # Scan string_refs for ASCII signatures
+    for sig in sigs:
+        hex_str = sig["bytes"].replace(" ", "")
+        if len(hex_str) % 2 != 0:
+            hex_str = hex_str[:-1]
+        try:
+            pattern = bytes.fromhex(hex_str)
+        except ValueError:
+            continue
+        if len(pattern) >= 4 and all(32 <= x <= 126 for x in pattern):
+            try:
+                sig_str = pattern.decode("ascii").lower()
+                for s in string_refs:
+                    if sig_str in s.lower():
+                        prim_type = sig["name"]
+                        algo = sig["algo"]
+                        if not any(p["type"] == prim_type for p in primitives):
+                            primitives.append({
+                                "type": prim_type,
+                                "algorithm": algo,
+                                "confidence": "high",
+                            })
+                            break
+            except Exception:
+                pass
+
     # String-based detection
     crypto_strings = [
         s for s in string_refs
@@ -212,11 +294,12 @@ def detect_crypto_primitives(
         ))
     ]
     if crypto_strings:
-        primitives.append({
-            "type": "crypto_strings",
-            "strings": crypto_strings[:10],
-            "confidence": "medium",
-        })
+        if not any(p["type"] == "crypto_strings" for p in primitives):
+            primitives.append({
+                "type": "crypto_strings",
+                "strings": crypto_strings[:10],
+                "confidence": "medium",
+            })
 
     return {
         "primitives_found": len(primitives),
@@ -255,6 +338,78 @@ def _endian_swap(data: bytes, word_size: int = 4) -> bytes:
         chunk = data[i:i + word_size]
         result[i:i + len(chunk)] = chunk[::-1]
     return bytes(result)
+
+
+def _extract_constants_from_code(code: str) -> set[int]:
+    """Extract integer constants from decompiled C code."""
+    # Strip comments and strings
+    stripped = _strip_c_comments_and_strings(code)
+
+    # Match hex and decimal literals (including negative ones)
+    hex_matches = re.findall(r'-?\b0[xX][0-9a-fA-F]+[uUlL]*\b', stripped)
+    dec_matches = re.findall(r'-?\b[0-9]+[uUlL]*\b', stripped)
+
+    found = set()
+    for m in hex_matches + dec_matches:
+        suffix_free = m.rstrip('uUlL')
+        try:
+            if suffix_free.lower().startswith('0x') or suffix_free.lower().startswith('-0x'):
+                if suffix_free.startswith('-'):
+                    val = -int(suffix_free[1:], 16)
+                else:
+                    val = int(suffix_free, 16)
+            else:
+                val = int(suffix_free, 10)
+
+            # Mask to 32-bit and 64-bit unsigned representations
+            found.add(val & 0xFFFFFFFF)
+            found.add(val & 0xFFFFFFFFFFFFFFFF)
+        except ValueError:
+            continue
+    return found
+
+
+def _parse_sig_to_words(sig: dict[str, Any]) -> list[set[int]]:
+    """Parse signature hex bytes into sets of 32-bit or 64-bit integer constants (BE and LE forms)."""
+    hex_str = sig["bytes"].replace(" ", "")
+    if len(hex_str) % 2 != 0:
+        hex_str = hex_str[:-1]
+    try:
+        pattern = bytes.fromhex(hex_str)
+    except ValueError:
+        return []
+
+    word_size = sig.get("word_size", 4)
+    if word_size not in (4, 8):
+        if len(pattern) >= 8:
+            word_size = 4
+        else:
+            return []
+
+    words = []
+    for i in range(0, len(pattern), word_size):
+        chunk = pattern[i:i + word_size]
+        if len(chunk) < word_size:
+            break
+        # Big-endian constant
+        val_be = int.from_bytes(chunk, "big")
+        # Little-endian constant
+        val_le = int.from_bytes(chunk, "little")
+        words.append({val_be, val_le})
+
+    return words
+
+
+def _strip_c_comments_and_strings(code: str) -> str:
+    # Strip block comments /* ... */
+    code = re.sub(r'/\*.*?\*/', ' ', code, flags=re.DOTALL)
+    # Strip line comments // ...
+    code = re.sub(r'//.*?\n', '\n', code)
+    # Strip string literals "..."
+    code = re.sub(r'"(?:[^"\\]|\\.)*"', '""', code)
+    # Strip character literals '...'
+    code = re.sub(r"'(?:[^'\\]|\\.)*'", "''", code)
+    return code
 
 
 
@@ -411,3 +566,24 @@ def _expr_depth(expr: Any) -> int:
     left = _expr_depth(getattr(expr, 'x', None)) if hasattr(expr, 'x') else 0
     right = _expr_depth(getattr(expr, 'y', None)) if hasattr(expr, 'y') else 0
     return 1 + max(left, right)
+
+
+def _check_expression_depth(pseudocode: str) -> dict[str, Any]:
+    """Fallback to estimate expression depth via nested parenthesis in text."""
+    max_depth = 0
+    count = 0
+    for line in pseudocode.splitlines():
+        depth = 0
+        line_max = 0
+        for char in line:
+            if char == '(':
+                depth += 1
+                if depth > line_max:
+                    line_max = depth
+            elif char == ')':
+                depth = max(0, depth - 1)
+        if line_max > max_depth:
+            max_depth = line_max
+        if line_max > 6:
+            count += 1
+    return {"max_depth": max_depth, "count": count}

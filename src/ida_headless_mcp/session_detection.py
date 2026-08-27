@@ -641,21 +641,44 @@ class DetectionMixin:
     @requires(BinaryState.INDEXED)
     def detect_crypto_primitives(self, binary_id: str) -> dict[str, Any]:
         """Detect known crypto constants and patterns in the binary."""
-        import ida_bytes
-        import ida_segment
+        import json
+
+        import lief
 
         from .detection import detect_crypto_primitives
 
-        # Gather data sections
+        rec = self._require(binary_id)
+        binary_path = rec.path
+
+        # Gather data sections using LIEF
         data_bytes = []
-        seg = ida_segment.get_first_seg()
-        while seg:
-            if seg.perm & 2 == 0:  # not writable = likely .rdata/.rodata
-                size = min(seg.size(), 1024 * 1024)  # cap at 1MB
-                data = ida_bytes.get_bytes(seg.start_ea, size)
-                if data:
-                    data_bytes.append((seg.start_ea, data))
-            seg = ida_segment.get_next_seg(seg.start_ea)
+        try:
+            binary = lief.parse(str(binary_path))
+            if binary is not None:
+                if isinstance(binary, lief.PE.Binary):
+                    imagebase = binary.optional_header.imagebase
+                    for section in binary.sections:
+                        chars = section.characteristics
+                        # not writable = likely .rdata/.rodata (perm & 2 == 0)
+                        # characteristics: 0x80000000 is write
+                        if not (chars & 0x80000000):
+                            content = bytes(section.content)
+                            if len(content) > 1024 * 1024:
+                                content = content[:1024 * 1024]
+                            if content:
+                                data_bytes.append((imagebase + section.virtual_address, content))
+                elif isinstance(binary, lief.ELF.Binary):
+                    for section in binary.sections:
+                        flags = int(section.flags)
+                        # not writable: SHF_WRITE is 0x1
+                        if not (flags & 1):
+                            content = bytes(section.content)
+                            if len(content) > 1024 * 1024:
+                                content = content[:1024 * 1024]
+                            if content:
+                                data_bytes.append((section.virtual_address, content))
+        except Exception:
+            pass
 
         # Function entries from index
         idx = self._indices.get(binary_id)
@@ -674,7 +697,22 @@ class DetectionMixin:
             for e in idx.entries:
                 strings.extend(e.string_refs)
 
-        result = detect_crypto_primitives(data_bytes, func_entries, list(set(strings)))
+        # Load decompiled pseudocode for indexed functions
+        decompiled_funcs = {}
+        if idx:
+            for entry in idx.entries:
+                cache_file = self._cache_file(rec.sha256, f"0x{entry.address:x}")
+                if cache_file.exists():
+                    try:
+                        decompile_data = json.loads(cache_file.read_text(encoding="utf-8"))
+                        code = decompile_data.get("pseudocode", "")
+                        if code:
+                            decompiled_funcs[entry.name] = code
+                            decompiled_funcs[f"0x{entry.address:x}"] = code
+                    except Exception:
+                        continue
+
+        result = detect_crypto_primitives(data_bytes, func_entries, list(set(strings)), decompiled_funcs)
         result["binary_id"] = binary_id
         return result
 
