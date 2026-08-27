@@ -108,6 +108,8 @@ class LifecycleManager:
         self._state_lock = threading.Lock()
         # Worker crash tracking
         self._crash_counts: dict[str, int] = {}
+        self._last_crash_time: dict[str, float] = {}
+        self._worker_spawn_times: dict[str, float] = {}
 
     # ------------------------------------------------------------------
     # Arbiter (supervisor thread)
@@ -148,8 +150,12 @@ class LifecycleManager:
             for sha, exit_code in dead_shas:
                 del self._worker_procs[sha]
                 self._worker_activity.pop(sha, None)
+                spawn_time = self._worker_spawn_times.pop(sha, None)
                 if exit_code != 0:
+                    if spawn_time is not None and (time.monotonic() - spawn_time) >= 60.0:
+                        self._crash_counts[sha] = 0
                     self._crash_counts[sha] = self._crash_counts.get(sha, 0) + 1
+                    self._last_crash_time[sha] = time.time()
                     self._persist_crash_counts()
                 hb = self.cache_dir / sha / 'worker_heartbeat.json'
                 if hb.exists():
@@ -163,14 +169,20 @@ class LifecycleManager:
             for lc in self._lifecycles.values():
                 if lc.state < BinaryState.READY:
                     continue
-                if self._crash_counts.get(lc.sha256, 0) >= self._MAX_WORKER_CRASHES:
-                    continue
+                crash_count = self._crash_counts.get(lc.sha256, 0)
+                if crash_count > 0:
+                    last_crash = self._last_crash_time.get(lc.sha256, 0.0)
+                    # Exponential backoff: 2^crash_count seconds, max 300s (5 minutes)
+                    backoff_delay = min(300.0, 2.0 ** crash_count)
+                    if time.time() - last_crash < backoff_delay:
+                        continue
                 existing = self._worker_procs.get(lc.sha256)
                 if existing is not None:
                     if existing.poll() is None:
                         continue
                     del self._worker_procs[lc.sha256]
                     self._worker_activity.pop(lc.sha256, None)
+                    self._worker_spawn_times.pop(lc.sha256, None)
                 # Check both queues (requests + write mutations)
                 sha_dir = self.cache_dir / lc.sha256
                 try:
@@ -201,6 +213,7 @@ class LifecycleManager:
                     lru_sha = min(alive_procs.keys(), key=lambda s: self._worker_activity.get(s, 0))
                     proc = self._worker_procs.pop(lru_sha, None)
                     self._worker_activity.pop(lru_sha, None)
+                    self._worker_spawn_times.pop(lru_sha, None)
                     if proc:
                         to_evict.append((lru_sha, proc))
                     alive_count -= 1
@@ -264,6 +277,7 @@ class LifecycleManager:
             with self._state_lock:
                 self._worker_procs[lc.sha256] = proc
                 self._worker_activity[lc.sha256] = time.monotonic()
+                self._worker_spawn_times[lc.sha256] = time.monotonic()
             lc.decompile_worker_pid = proc.pid
             self._save(lc)
             return True
