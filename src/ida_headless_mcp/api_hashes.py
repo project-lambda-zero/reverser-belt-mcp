@@ -92,8 +92,8 @@ def _load_api_names() -> list[str]:
     corpus = Path(__file__).resolve().parent.parent.parent / "data" / "api_names.txt"
     if not corpus.exists():
         return []
-    return [l.strip() for l in corpus.read_text(encoding="utf-8").splitlines()
-            if l.strip() and not l.startswith("#")]
+    return [line.strip() for line in corpus.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.startswith("#")]
 
 
 def auto_detect(

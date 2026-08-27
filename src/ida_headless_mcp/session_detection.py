@@ -454,16 +454,18 @@ class DetectionMixin:
     @requires(BinaryState.INDEXED)
     def resolve_api_hashes(self, binary_id: str) -> dict:
         """Resolve hash-imported API names by scanning code for constants."""
-        import ida_funcs
-        import ida_ua
-        import idautils
+        import json
+        import re
 
         from .api_hashes import resolve_api_hashes
+        from .function_index import _strip_c_comments_and_strings
 
         hash_candidates: list[int] = []
         idx = self._indices.get(binary_id)
         if not idx:
             return {"binary_id": binary_id, "resolved_count": 0, "resolved": []}
+
+        rec = self._require(binary_id)
 
         # Find functions that call GetProcAddress or hash-resolver patterns
         resolver_callers: set[int] = set()
@@ -472,23 +474,46 @@ class DetectionMixin:
             if callees_lower & {"getprocaddress", "ldrgetprocedureaddress"}:
                 resolver_callers.add(entry.address)
 
-        # Scan those functions for 32-bit immediate constants
+        def parse_int_literal(lit: str) -> int | None:
+            # Remove suffixes
+            suffix_free = lit.rstrip('uUlL')
+            try:
+                if suffix_free.lower().startswith('0x') or suffix_free.lower().startswith('-0x'):
+                    if suffix_free.startswith('-'):
+                        val = -int(suffix_free[1:], 16)
+                    else:
+                        val = int(suffix_free, 16)
+                else:
+                    val = int(suffix_free, 10)
+                return val & 0xFFFFFFFF
+            except ValueError:
+                return None
+
+        # Scan those functions for 32-bit immediate constants in decompiled C pseudocode
         for func_ea in resolver_callers:
-            func = ida_funcs.get_func(func_ea)
-            if func is None:
+            cache_file = self._cache_file(rec.sha256, f"0x{func_ea:x}")
+            if not cache_file.exists():
                 continue
-            for head in idautils.Heads(func.start_ea, func.end_ea):
-                insn = ida_ua.insn_t()
-                if ida_ua.decode_insn(insn, head) <= 0:
-                    continue
-                for op in insn.ops:
-                    if op.type == 0:  # o_void
-                        break
-                    # Immediate operand with 32-bit value in hash range
-                    if op.type == 5:  # o_imm
-                        val = op.value & 0xFFFFFFFF
-                        if 0x1000 < val < 0xFFFFFFFF:
-                            hash_candidates.append(val)
+            try:
+                decompile_data = json.loads(cache_file.read_text(encoding="utf-8"))
+                code = decompile_data.get("pseudocode", "")
+            except Exception:
+                continue
+
+            if not code:
+                continue
+
+            stripped_code = _strip_c_comments_and_strings(code)
+
+            # Match hex and decimal literals (including negative ones)
+            hex_matches = re.findall(r'-?\b0[xX][0-9a-fA-F]+[uUlL]*\b', stripped_code)
+            dec_matches = re.findall(r'-?\b[0-9]+[uUlL]*\b', stripped_code)
+
+            for m in hex_matches + dec_matches:
+                val = parse_int_literal(m)
+                if val is not None:
+                    if 0x1000 < val < 0xFFFFFFFF:
+                        hash_candidates.append(val)
 
         # Deduplicate
         hash_candidates = sorted(set(hash_candidates))

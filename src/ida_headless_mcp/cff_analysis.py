@@ -28,9 +28,9 @@ from .cff_helpers import (
     _dispatcher_chain_addrs,
     _extract_block_info,
     _initial_state,
-    _state_threshold,
     _load_text_section,
     _ptr_size,
+    _state_threshold,
 )
 from .pe_imports import build_iat_map
 
@@ -277,9 +277,6 @@ def deflat_function(pe_path: Path, func_va: int, arch: str = "") -> dict[str, An
     blocks: list[Any] = cfg.get("_blocks_obj", [])
     addr_to_block: dict[int, Any] = cfg.get("_addr_to_block", {})
     arch_used = cfg.get('arch', arch or _detect_arch(pe_path))
-    if not arch_used:
-        return _empty()
-    ptr_bits = _ptr_size(arch_used)
 
     dispatcher_addr = _parse_hex(detection.get("dispatcher_address"))
     dispatcher_block = (addr_to_block.get(dispatcher_addr)
@@ -301,6 +298,10 @@ def deflat_function(pe_path: Path, func_va: int, arch: str = "") -> dict[str, An
             states=states or [], flow=[],
             matched_signature=matched_signature,
         ).to_dict()
+
+    if not arch_used:
+        return _empty()
+    ptr_bits = _ptr_size(arch_used)
 
     if not detection.get("is_cff") or dispatcher_block is None:
         return _empty()

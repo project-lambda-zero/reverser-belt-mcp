@@ -213,3 +213,103 @@ def test_classify_behavior_success():
     assert result["behaviors"]["c2_networking"] == ["InternetOpenUrlA"]
     assert result["behaviors"]["process_create"] == ["CreateProcessW"]
     assert result["total_apis_matched"] == 2
+
+
+def test_resolve_api_hashes_success():
+    """Verify that resolve_api_hashes extracts constants and resolves them."""
+    import json
+    mgr = IDABinarySessionManager.__new__(IDABinarySessionManager)
+    binary_id = "b_test_binary"
+    mgr._active_binary_id = binary_id
+    mgr._require = lambda bid: mgr._records[bid]
+
+    mgr._records = {
+        binary_id: BinaryRecord(
+            binary_id=binary_id,
+            path=Path("fake_binary.exe"),
+            sha256="fake_sha",
+            size_bytes=1000,
+            format="PE",
+            arch="x64",
+            bits=64,
+            entry_points=[],
+            function_count=1,
+            segment_count=1,
+            imports_count=1,
+            exports_count=0,
+            strings_count=1,
+            mitigations={},
+            sections=[],
+            active=False,
+            root_filename="fake_binary.exe",
+            analysis_ready=True,
+        )
+    }
+
+    # e1 calls GetProcAddress, so it is a resolver caller
+    e1 = FunctionIndexEntry(
+        address=0x1000,
+        name="sub_1000",
+        size_bytes=100,
+        cyclomatic_complexity=3,
+        is_thunk=False,
+        is_library=False,
+        callers=(),
+        callees=("GetProcAddress",),
+        string_refs=(),
+    )
+    mgr._indices = {
+        binary_id: FunctionIndex(entries=[e1])
+    }
+
+    # Mock lifecycle
+    class StubLC:
+        state = BinaryState.INDEXED
+
+    class StubLifecycle:
+        def get(self, bid):
+            return StubLC()
+        def _reconcile(self, lc):
+            pass
+
+    mgr._lifecycle = StubLifecycle()
+    mgr._ensure_indexed = lambda bid: None
+
+    # Mock decompile cache file lookup
+    class MockPath:
+        def __init__(self, exists_val: bool, content: str):
+            self._exists = exists_val
+            self._content = content
+        def exists(self):
+            return self._exists
+        def read_text(self, encoding="utf-8"):
+            return self._content
+
+    # API hashes database contains e.g. djb2 hash for "VirtualAlloc" (0x38bf6122)
+    # Let's verify with the real database or mock resolve_api_hashes
+    pseudocode = """
+    void sub_1000() {
+        // Some comments
+        int hash1 = 0x38BF6122; // VirtualAlloc djb2 hash
+        int hash2 = -1134426896; // 0xbc61a4f0 as signed
+    }
+    """
+    mock_json = json.dumps({"pseudocode": pseudocode})
+    mgr._cache_file = lambda sha, addr: MockPath(True, mock_json)
+
+    # We mock the return of the resolve_api_hashes in api_hashes
+    mock_resolved = {
+        'resolved_count': 1,
+        'resolved': [
+            {'hash': '0x38bf6122', 'api': 'VirtualAlloc', 'algorithm': 'djb2'}
+        ]
+    }
+
+    with patch("ida_headless_mcp.api_hashes.resolve_api_hashes", return_value=mock_resolved):
+        result = mgr.resolve_api_hashes(binary_id)
+
+    assert result["binary_id"] == binary_id
+    assert result["resolved_count"] == 1
+    assert result["functions_scanned"] == 1
+    assert result["resolved"][0]["api"] == "VirtualAlloc"
+
