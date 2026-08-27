@@ -87,3 +87,81 @@ def test_build_function_index_from_kuna_success(mock_is_file):
     assert e4.is_thunk is False
     # matches import name 'strlen'
     assert e4.is_library is True
+
+
+@patch("pathlib.Path.is_file", return_value=True)
+def test_build_function_index_from_kuna_decompile_relations(mock_is_file):
+    kuna_cli = MagicMock(spec=KunaCLI)
+    kuna_cli.decompile_all.return_value = {
+        "binary": "dummy.exe",
+        "count": 3,
+        "functions": [
+            {
+                "name": "sub_1000",
+                "address": 0x1000,
+                "code": (
+                    "void sub_1000() {\n"
+                    "    sub_2000();\n"
+                    "    strlen(\"hello\");\n"
+                    "    // ignored_call();\n"
+                    "    char *p = (char *)0x2020; // address of a string\n"
+                    "}"
+                )
+            },
+            {
+                "name": "sub_2000",
+                "address": 0x2000,
+                "code": "void sub_2000() {\n    /* block comment sub_1000(); */\n    sub_1000();\n}"
+            },
+            {
+                "name": "sub_3000",
+                "address": 0x3000,
+                "code": "void sub_3000() {\n    // no calls\n}"
+            }
+        ]
+    }
+
+    lief_backend = MagicMock(spec=LiefBackend)
+    lief_backend.get_imports.return_value = [
+        {"dll": "kernel32.dll", "name": "strlen", "address": 0x4000, "ordinal": 0}
+    ]
+    lief_backend.get_segments.return_value = [
+        {"name": ".text", "virtual_address": 0x1000, "virtual_size": 0x3000},
+    ]
+
+    # We also mock PEReader to return some string tables
+    with patch("ida_headless_mcp.function_index.PEReader") as mock_pe_reader_class:
+        mock_pe = MagicMock()
+        mock_pe.iter_strings.return_value = [
+            {"address": "0x2020", "section": ".rdata", "encoding": "ascii", "value": "my_address_string"},
+            {"address": "0x2030", "section": ".rdata", "encoding": "ascii", "value": "hello"}
+        ]
+        mock_pe_reader_class.return_value = mock_pe
+
+        index = build_function_index_from_kuna("dummy.exe", kuna_cli, lief_backend)
+
+    assert isinstance(index, FunctionIndex)
+    assert len(index.entries) == 3
+
+    # check sub_1000
+    e1 = index.entries[0]
+    assert e1.name == "sub_1000"
+    assert "sub_2000" in e1.callees
+    assert "strlen" in e1.callees
+    assert "ignored_call" not in e1.callees
+    assert "sub_2000" in e1.callers
+    assert "hello" in e1.string_refs
+    assert "my_address_string" in e1.string_refs
+
+    # check sub_2000
+    e2 = index.entries[1]
+    assert e2.name == "sub_2000"
+    assert "sub_1000" in e2.callees
+    assert "sub_1000" in e2.callers
+
+    # check sub_3000
+    e3 = index.entries[2]
+    assert e3.name == "sub_3000"
+    assert len(e3.callees) == 0
+    assert len(e3.callers) == 0
+    assert len(e3.string_refs) == 0

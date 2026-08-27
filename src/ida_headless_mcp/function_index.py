@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import codecs
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from .pe_reader import PEReader
 
 if TYPE_CHECKING:
     from .kuna_backend import KunaCLI
@@ -177,6 +181,32 @@ def build_function_index() -> FunctionIndex:
     return FunctionIndex(entries=entries)
 
 
+def _strip_c_comments_and_strings(code: str) -> str:
+    # Strip block comments /* ... */
+    code = re.sub(r'/\*.*?\*/', ' ', code, flags=re.DOTALL)
+    # Strip line comments // ...
+    code = re.sub(r'//.*?\n', '\n', code)
+    # Strip string literals "..."
+    code = re.sub(r'"(?:[^"\\]|\\.)*"', '""', code)
+    # Strip character literals '...'
+    code = re.sub(r"'(?:[^'\\]|\\.)*'", "''", code)
+    return code
+
+
+def _unescape_c_string(s: str) -> str:
+    try:
+        decoded_bytes, _ = codecs.escape_decode(bytes(s, "utf-8"))
+        return decoded_bytes.decode("utf-8", errors="replace")
+    except Exception:
+        replacements = {
+            "\\n": "\n", "\\t": "\t", "\\r": "\r",
+            "\\\\": "\\", '\\"': '"', "\\'": "'"
+        }
+        for k, v in replacements.items():
+            s = s.replace(k, v)
+        return s
+
+
 def build_function_index_from_kuna(
     binary_path: str | Path,
     kuna_cli: KunaCLI,
@@ -187,9 +217,24 @@ def build_function_index_from_kuna(
     if not path.is_file():
         raise FileNotFoundError(f"Binary not found: {path}")
 
-    # Get function list from Kuna
-    kuna_res = kuna_cli.functions(path)
-    kuna_funcs = kuna_res.get("functions", [])
+    # Get function list and pseudocode from Kuna decompile_all, with fallback to functions
+    kuna_funcs = []
+    try:
+        decompile_res = kuna_cli.decompile_all(path)
+        if isinstance(decompile_res, dict) and isinstance(decompile_res.get("functions"), list):
+            kuna_funcs = decompile_res.get("functions")
+        else:
+            raise TypeError("decompile_all return value is not a dict or lacks functions list")
+    except Exception:
+        try:
+            kuna_res = kuna_cli.functions(path)
+            if isinstance(kuna_res, dict) and isinstance(kuna_res.get("functions"), list):
+                kuna_funcs = kuna_res.get("functions")
+            else:
+                kuna_funcs = []
+        except Exception:
+            kuna_funcs = []
+
     # Sort functions by address to compute size by offset difference
     kuna_funcs = sorted(kuna_funcs, key=lambda f: f.get("address", 0))
 
@@ -204,6 +249,95 @@ def build_function_index_from_kuna(
         segments = []
 
     import_names = {imp["name"].lower() for imp in imports if imp.get("name")}
+
+    # Extract string table using PEReader (with fallback for ELF or non-PE binaries)
+    pe_strings = []
+    try:
+        pe = PEReader(path)
+        pe_strings = list(pe.iter_strings())
+    except Exception:
+        # Fallback strings extraction
+        try:
+            data = path.read_bytes()
+            for m in re.finditer(b'[\x20-\x7E\x09\x0A\x0D]{4,}', data):
+                try:
+                    val = m.group(0).decode('ascii')
+                    pe_strings.append({
+                        "address": "0x0",
+                        "value": val
+                    })
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    # Build sets of known functions and strings for fast lookup
+    known_funcs = {f.get("name") for f in kuna_funcs if f.get("name")}
+    known_imports = {imp["name"] for imp in imports if imp.get("name")}
+    all_known_functions = known_funcs | known_imports
+
+    binary_strings = {s["value"] for s in pe_strings}
+    address_to_string = {}
+    for s in pe_strings:
+        addr_str = s.get("address", "0x0")
+        if addr_str and addr_str != "0x0":
+            try:
+                addr_int = int(addr_str, 16)
+                address_to_string[addr_int] = s["value"]
+            except Exception:
+                pass
+
+    # Map from function name to its callers and callees sets
+    func_callees: dict[str, set[str]] = {f.get("name"): set() for f in kuna_funcs if f.get("name")}
+    func_callers: dict[str, set[str]] = {f.get("name"): set() for f in kuna_funcs if f.get("name")}
+    func_string_refs: dict[str, set[str]] = {f.get("name"): set() for f in kuna_funcs if f.get("name")}
+
+    for f in kuna_funcs:
+        name = f.get("name")
+        if not name:
+            continue
+        code = f.get("code", "")
+        if not code:
+            continue
+
+        # 1. Call-graph extraction (callees)
+        stripped_code = _strip_c_comments_and_strings(code)
+        tokens = set(re.findall(r'\b[a-zA-Z_][a-zA-Z0-9_]*\b', stripped_code))
+        callees = tokens & all_known_functions
+        if name in callees:
+            callees.remove(name)
+        func_callees[name] = callees
+
+        # 2. String reference extraction
+        # Strategy 2.1: String literal matching in code
+        literals = re.findall(r'"((?:[^"\\]|\\.)*)"', code)
+        for lit in literals:
+            unescaped = _unescape_c_string(lit)
+            if unescaped in binary_strings:
+                func_string_refs[name].add(unescaped)
+
+        # Strategy 2.2: Address reference matching in code
+        matches = re.findall(r'\b0[xX][0-9a-fA-F]+\b|[0-9a-fA-F]{6,}', code)
+        decimals = re.findall(r'\b\d+\b', code)
+        for m in matches + decimals:
+            try:
+                val_16 = int(m, 16)
+                if val_16 in address_to_string:
+                    func_string_refs[name].add(address_to_string[val_16])
+            except ValueError:
+                pass
+            try:
+                val_10 = int(m, 10)
+                if val_10 in address_to_string:
+                    func_string_refs[name].add(address_to_string[val_10])
+            except ValueError:
+                pass
+
+    # Populate callers mapping
+    for caller_name, callees in func_callees.items():
+        for callee_name in callees:
+            if callee_name in func_callers:
+                func_callers[callee_name].add(caller_name)
 
     entries: list[FunctionIndexEntry] = []
     for idx, f in enumerate(kuna_funcs):
@@ -252,6 +386,10 @@ def build_function_index_from_kuna(
             name_lower in {"maincrtstartup", "wmaincrtstartup", "dllmaincrtstartup", "tmaincrtstartup"}
         )
 
+        callers_tuple = tuple(sorted(func_callers.get(name, [])))
+        callees_tuple = tuple(sorted(func_callees.get(name, [])))
+        strings_tuple = tuple(sorted(func_string_refs.get(name, [])))
+
         entries.append(
             FunctionIndexEntry(
                 address=addr,
@@ -260,9 +398,9 @@ def build_function_index_from_kuna(
                 cyclomatic_complexity=1,  # baseline complexity
                 is_thunk=is_thunk,
                 is_library=is_library,
-                callers=(),
-                callees=(),
-                string_refs=(),
+                callers=callers_tuple,
+                callees=callees_tuple,
+                string_refs=strings_tuple,
             )
         )
 
