@@ -2,9 +2,10 @@
 REM reverser-belt-mcp server launcher
 REM Starts the MCP server in stdio mode for Claude Desktop / Oh My Pi / Cursor
 
-set IDA_HEADLESS_MCP_IDA_DIR=C:\Program Files\IDA Professional 9.0
+REM Path to kuna decompiler binary (must be on PATH or set to an absolute path)
+if "%KUNA_BIN%"=="" set KUNA_BIN=%~dp0tools\kuna.exe
 set IDA_HEADLESS_MCP_CACHE_DIR=%~dp0cache
+REM Limits concurrent kuna decompiler worker processes
 set IDA_HEADLESS_MCP_MAX_CONCURRENT_IDA=2
-set IDA_HEADLESS_MCP_BINBIT_PATH=%~dp0tools\binbit.exe
 
 python -m reverser_belt_mcp.server %*

@@ -1,7 +1,7 @@
 # Security Policy
 
-`reverser-belt-mcp` is a batch-oriented MCP server that drives IDA Pro
-headless against analyst-supplied binaries. The server is designed to run
+`reverser-belt-mcp` is a batch-oriented MCP server that drives the kuna
+decompiler and LIEF against analyst-supplied binaries. The server is designed to run
 on a localhost or trusted-network interface; exposing it to untrusted
 input means handing a binary-analysis automation surface to that input.
 
@@ -45,8 +45,7 @@ minimal detail and we will follow up by email for full context.
 
 **Out of scope:**
 
-- Bugs in IDA Pro itself (report to Hex-Rays)
-- Bugs in miasm, capstone, lief, or other third-party libraries (report upstream)
+- Bugs in kuna, LIEF, miasm, capstone, or other third-party libraries (report upstream)
 - Findings that require local shell access to the host -- the server trusts the
   process it runs as
 - Findings against a deployment you do not own and have no authorization to test

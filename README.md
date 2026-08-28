@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="assets/logo.png" alt="IDA Headless MCP" width="280"/><br/>
+  <img src="assets/logo.png" alt="Reverser Belt MCP" width="280"/><br/>
   <sub>she has crippling depression from staring at OLLVM-flattened control flow graphs all day</sub>
 </p>
 
-<h1 align="center">IDA Headless MCP</h1>
+<h1 align="center">Reverser Belt MCP</h1>
 
 <p align="center">
   <strong>84 tools. Non-blocking. Multi-format. Kuna + LIEF backend, no license required.</strong>

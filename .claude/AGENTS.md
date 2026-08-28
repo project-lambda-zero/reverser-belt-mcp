@@ -2,7 +2,7 @@
 
 ## Who consumes this MCP server
 
-LLM agents (Claude, GPT, Codex) call our 69 tools to analyze binaries. They don't see our source code. They see tool names, descriptions, and return values. Everything we expose must make sense to an agent that has never seen IDA Pro.
+LLM agents (Claude, GPT, Codex) call our 84 tools to analyze binaries. They don't see our source code. They see tool names, descriptions, and return values. Everything we expose must make sense to an agent that has never seen the underlying decompiler.
 
 ## Tool design principles for agents
 
@@ -22,6 +22,7 @@ When a tool returns `{"status": "pending"}`, it means "ask me again in a few sec
 
 - `{"status": "ready", ...}` -- tool completed, results inline
 - `{"status": "pending", ...}` -- in progress, retry later
+- `{"status": "unsupported", "tool": "...", "reason": "..."}` -- the tool is registered but the current kuna backend cannot answer it; do not retry, pick a different tool
 - `{"error": "..."}` -- tool failed permanently, don't retry
 - A tool that returns ready with empty results is CORRECT (binary has no crypto, function has no stack strings). Don't confuse "nothing found" with "broken."
 
@@ -48,19 +49,18 @@ There's no need to explicitly start workers. The arbiter handles it.
 
 **Fast (worker processes in <1s):**
 - `decompile`, `xrefs_to`, `xrefs_from`, `call_graph`
-- `detect_obfuscation`, `detect_stack_strings`, `classify_strings`
+- `detect_stack_strings`, `classify_strings`
 - `generate_yara_rule`, `detect_anti_analysis`, `classify_behavior`
 
 **Medium (worker processes in 1-10s):**
 - `capa_scan`, `detect_crypto_primitives`, `recover_class_hierarchy`
 - `binary_survey`, `entropy_analysis`, `imports`, `exports`
-- `prove_overflow`, `prove_bounds_sufficient`
 
 **Slow (10s+, scales with binary size):**
-- `search_pattern` (decompiles all functions)
 - `batch_decompile` (N functions)
-- `interprocedural_taint` (walks call graph)
-- `assess_exploitability` (recursive taint + gate analysis)
+
+**Unsupported on the kuna backend:**
+The following tools are registered but always return `{"status": "unsupported", ...}` on this backend because they depended on the previous commercial backend's Hex-Rays microcode engine, CTree AST, or the binbit SMT solver: `search_pattern`, `interprocedural_taint`, `assess_exploitability`, `prove_overflow`, `prove_bounds_sufficient`, `prove_predicate_opaque`, `prove_equivalence`, `detect_obfuscation`, `detect_protocol_state_machine`, `detect_dynamic_resolution`, `constrained_reachability`, `recover_cfg`, `get_microcode`, `query_ctree`, `trace_dataflow`, `def_use`, `value_ranges`, `hexrays_warnings`, `pseudocode_slice_view`. See README's "Unsupported tools" section for the authoritative grouping and rationale. Do not present these as working analysis steps; check the response envelope before chaining.
 
 ### 6. What agents should NOT do
 
@@ -68,6 +68,7 @@ There's no need to explicitly start workers. The arbiter handles it.
 - Don't open the same binary twice. `open_binary` is idempotent -- second call returns existing binary_id.
 - Don't assume function names are stable across sessions. Use addresses (0x...) for reliability.
 - Don't pass malformed hex addresses. Always prefix with `0x`.
+- Don't chain a tool onto a prior response without checking `status`. An `unsupported` result is not an input for the next step.
 
 ## Agent workflow examples
 
@@ -76,15 +77,19 @@ There's no need to explicitly start workers. The arbiter handles it.
 open_binary → poll_analysis → binary_survey → capa_scan → classify_behavior → detect_anti_analysis
 ```
 
-### Find vulnerabilities
+### Investigate suspicious capabilities
 ```
-search_pattern(type="integer_overflow") → assess_exploitability(func, sink, arg) → prove_overflow(func, sink, arg)
+open_binary → poll_analysis → capa_scan → classify_behavior → imports
+  → decompile_function(hit_ea) → api call-site tracing / capability verification
 ```
+Built entirely from working tools on the kuna backend. Use this in place of the old `search_pattern → assess_exploitability → prove_overflow` chain, which now returns `unsupported`.
 
 ### Reverse engineer C2 protocol
 ```
-decompile(main) → classify_strings → imports → detect_protocol_state_machine(c2_handler)
+decompile_function(main) → classify_strings → imports → decrypt_strings (per function)
+  → api call-site tracing on the handler
 ```
+The old `detect_protocol_state_machine` step is `unsupported` on the kuna backend and must not be chained here.
 
 ### Compare malware variants
 ```
@@ -95,9 +100,9 @@ open_binary(sample_a) → open_binary(sample_b) → diff_survey(a, b) → cross_
 
 If you're adding a tool that agents will call:
 
-1. **Name it as a verb phrase.** `detect_obfuscation` not `obfuscation_info`. `prove_overflow` not `overflow_check`.
+1. **Name it as a verb phrase.** `detect_stack_strings` not `stack_string_info`. `classify_behavior` not `behavior_check`.
 2. **First param is always `binary_id: str`.** Consistency lets agents build workflows without reading docs.
 3. **Return a flat dict, not nested.** Agents parse JSON. Deep nesting is hard to reason about.
-4. **Include a `status` field.** Always `"ready"` or delegated to `_pending()`.
+4. **Include a `status` field.** Always `"ready"`, delegated to `_pending()`, or the `unsupported` envelope when the capability is genuinely unavailable on this backend.
 5. **Include `binary_id` in the response.** Agents juggle multiple binaries. They need to correlate.
 6. **Document what "empty" means.** If `stack_strings_found: 0`, that's a real result, not an error.

@@ -26,7 +26,7 @@ reproducer when possible. Mask anything proprietary.
 ## Environment
 
 - reverser-belt-mcp commit SHA or version (`git log -1 --format='%h %s'`)
-- IDA Pro version (Hex-Rays plugin generation)
+- kuna version (`kuna --version`)
 - Python version (`python --version`)
 - OS and version
 - Transport (stdio MCP / HTTP API on port :18821)

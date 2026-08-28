@@ -93,7 +93,7 @@ this apart on Twitter the moment we publish.
 
 31. **Contributing guide exists.** How to add a new tool. How to add a new detection signature. How to run the test suite. Without this, PRs are impossible.
 
-32. **License is clear and unambiguous.** AGPL-3.0 for the main code. MIT for binbit. Apache-2.0 for CAPA rules data. No gray areas.
+32. **License is clear and unambiguous.** AGPL-3.0 for the main code. Apache-2.0 for kuna, LIEF, and CAPA rules data. GPLv2 for miasm. No gray areas.
 
 ---
 
