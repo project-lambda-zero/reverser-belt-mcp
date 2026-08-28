@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.png" alt="Reverser Belt MCP" width="280"/><br/>
+  <img src="assets/reverser-belt.jpg" alt="Reverser Belt MCP" width="280"/><br/>
   <sub>she has crippling depression from staring at OLLVM-flattened control flow graphs all day</sub>
 </p>
 
