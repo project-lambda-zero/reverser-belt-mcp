@@ -8,22 +8,6 @@ a circular import back into ``session``.
 from __future__ import annotations
 
 
-def _resolve_address(address_or_name: str) -> int:
-    import ida_idaapi
-    import ida_name
-
-    target = address_or_name.strip()
-    if target.startswith(("0x", "0X")):
-        return int(target, 16)
-    try:
-        return int(target)
-    except ValueError:
-        ea = ida_name.get_name_ea(ida_idaapi.BADADDR, target)
-        if ea == ida_idaapi.BADADDR:
-            raise ValueError(f"Cannot resolve address or function name: {address_or_name!r}")
-        return ea
-
-
 def _normalize_api_name(name: str) -> str:
     """Normalize a Windows API name for matching.
 
