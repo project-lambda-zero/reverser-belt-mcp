@@ -36,7 +36,6 @@ import threading
 import time as _time
 
 
-
 class _Frontend:
     """Pure cache reader and lifecycle manager with zero IDA imports."""
 
@@ -171,7 +170,6 @@ class _Frontend:
 
     def _pending(self, binary_id: str, lc: Any, worker_action: str = "") -> dict[str, Any]:
         """Build an informative pending response with worker diagnostics."""
-        import time as _time
 
         sha = self._sha(binary_id)
         result: dict[str, Any] = {
@@ -469,20 +467,60 @@ def poll_analysis(binary_id: str) -> dict:
 def worker_status() -> dict:
     """Return status of all binary workers: heartbeat, queue depth, errors.
 
-    Reads directly from filesystem \u2014 no worker needed. Use to diagnose
+    Reads directly from filesystem — no worker needed. Use to diagnose
     why tools return 'pending' (worker dead, stuck, or still processing).
 
     Returns:
         Per-binary worker status with heartbeat age, queue depth,
         recent errors, and process liveness.
     """
+    import subprocess
     import time
+
+    from ida_headless_mcp.kuna_backend import find_kuna_binary
+
+    # Kuna backend health check
+    kuna_path = find_kuna_binary()
+    kuna_exists = kuna_path.is_file()
+    kuna_version = None
+    kuna_status = "unhealthy"
+    kuna_error = None
+    if kuna_exists:
+        try:
+            res = subprocess.run(
+                [str(kuna_path), "--version"],
+                capture_output=True,
+                text=True,
+                timeout=1.0
+            )
+            if res.returncode == 0:
+                kuna_status = "healthy"
+                kuna_version = res.stdout.strip()
+            else:
+                kuna_error = f"Exit code {res.returncode}: {res.stderr.strip()}"
+        except Exception as exc:
+            kuna_error = str(exc)
+    else:
+        kuna_error = "Binary not found on system paths or KUNA_BIN"
+
+    kuna_backend = {
+        "binary_path": str(kuna_path),
+        "exists": kuna_exists,
+        "status": kuna_status,
+        "version": kuna_version,
+        "error": kuna_error
+    }
 
     fe = _fe()
     workers: list[dict] = []
     cache_dir = fe.settings.cache_dir
     if not cache_dir.exists():
-        return {"workers": [], "total": 0}
+        return {
+            "kuna_backend": kuna_backend,
+            "workers": [],
+            "total": 0,
+            "total_queue_depth": 0
+        }
 
     for d in sorted(cache_dir.iterdir()):
         if not d.is_dir() or len(d.name) != 64:
@@ -508,13 +546,49 @@ def worker_status() -> dict:
             except (ValueError, OSError):
                 hb_status = "heartbeat_corrupt"
 
-        # Queue depth
-        q = d / "request_queue.jsonl"
-        if q.exists():
-            text = q.read_text(encoding="utf-8").strip()
-            info["queue_depth"] = len(text.splitlines()) if text else 0
+        # Active queue counts
+        req_q = d / "request_queue.jsonl"
+        req_q_depth = 0
+        if req_q.exists():
+            try:
+                text = req_q.read_text(encoding="utf-8").strip()
+                req_q_depth = len(text.splitlines()) if text else 0
+            except OSError:
+                pass
+
+        write_q = d / "write_queue.jsonl"
+        write_q_depth = 0
+        if write_q.exists():
+            try:
+                text = write_q.read_text(encoding="utf-8").strip()
+                write_q_depth = len(text.splitlines()) if text else 0
+            except OSError:
+                pass
+
+        info["queue_depth"] = req_q_depth + write_q_depth
+        info["request_queue_depth"] = req_q_depth
+        info["write_queue_depth"] = write_q_depth
+
+        # Indexing progress/state, reconciled against filesystem reality so a
+        # binary that finished indexing on disk is not reported as stale READY.
+        lc = fe.lifecycle._load(sha)
+        if lc is not None:
+            fe.lifecycle._reconcile(lc)
+            info["indexing_state"] = lc.state.name
+            info["function_count"] = lc.function_count
+            info["indexing_error"] = lc.error
+            if lc.state.name == "INDEXED":
+                info["indexing_progress"] = "completed"
+            elif lc.state.name == "REGISTERED":
+                info["indexing_progress"] = "not_started"
+            elif lc.state.name == "READY":
+                info["indexing_progress"] = "ready_to_index"
+            else:
+                info["indexing_progress"] = "in_progress"
         else:
-            info["queue_depth"] = 0
+            info["indexing_state"] = "UNKNOWN"
+            info["function_count"] = 0
+            info["indexing_progress"] = "unknown"
 
         # Definitive liveness verdict
         process_alive = False
@@ -579,7 +653,13 @@ def worker_status() -> dict:
 
         workers.append(info)
 
-    return {"workers": workers, "total": len(workers)}
+    total_queue_depth = sum(w["queue_depth"] for w in workers)
+    return {
+        "kuna_backend": kuna_backend,
+        "workers": workers,
+        "total": len(workers),
+        "total_queue_depth": total_queue_depth
+    }
 
 
 # ======================================================================
@@ -2351,8 +2431,8 @@ def patch_cff(
     pe_path = fe._workspace_binary(sha)
     ea = int(address_or_name, 16)
     # Run disassembly and deflattening (from cache or compute)
-    from .cff_analysis import disassemble_function as _disasm
     from .cff_analysis import detect_cff as _detect
+    from .cff_analysis import disassemble_function as _disasm
     cfg = _disasm(pe_path, ea)
     det = _detect(pe_path, ea)
     if not det.get('is_cff'):
@@ -2456,9 +2536,11 @@ def batch_cff_scan(
     sha = fe._sha(binary_id)
     pe_path = fe._workspace_binary(sha)
     def _compute():
-        from .cff_analysis import disassemble_function as _disasm, detect_cff as _detect
-        from .cff_helpers import _load_text_section, _detect_arch
         import logging
+
+        from .cff_analysis import detect_cff as _detect
+        from .cff_analysis import disassemble_function as _disasm
+        from .cff_helpers import _load_text_section
         logging.getLogger('asmblock').setLevel(logging.CRITICAL)
         text_bytes, text_base, text_size = _load_text_section(pe_path)
         if not text_bytes:
