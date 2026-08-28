@@ -43,7 +43,7 @@ def test_worker_status_reports_kuna_health_and_indexing(custom_tmp_dir, monkeypa
     sha = "a" * 64
     _seed_binary(cache_dir, sha, func_count=3)
 
-    lm = LifecycleManager(cache_dir=cache_dir, ida_dir=Path("mock_ida"), max_workers=1)
+    lm = LifecycleManager(cache_dir=cache_dir, max_workers=1)
     # Persist state.json as stale READY; reconcile inside worker_status must
     # promote it to INDEXED because index.json exists on disk.
     lc = BinaryLifecycle(
@@ -99,7 +99,7 @@ def test_worker_status_reports_missing_kuna_binary(custom_tmp_dir, monkeypatch):
     cache_dir = custom_tmp_dir / "cache"
     cache_dir.mkdir()
 
-    lm = LifecycleManager(cache_dir=cache_dir, ida_dir=Path("mock_ida"), max_workers=1)
+    lm = LifecycleManager(cache_dir=cache_dir, max_workers=1)
     fe = types.SimpleNamespace(
         settings=types.SimpleNamespace(cache_dir=cache_dir),
         lifecycle=lm,

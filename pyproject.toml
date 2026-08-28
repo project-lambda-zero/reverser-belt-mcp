@@ -25,6 +25,7 @@ dev = [
 [project.scripts]
 reverser-belt-mcp = "reverser_belt_mcp.server:main"
 reverser-belt-http = "reverser_belt_mcp.server:main_http"
+reverser-belt-install-kuna = "reverser_belt_mcp.kuna_backend:main_install_kuna"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

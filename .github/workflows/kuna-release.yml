@@ -1,0 +1,161 @@
+name: kuna-release
+
+# Builds the vendored kuna decompiler for every supported platform and publishes
+# one archive per target to a GitHub release. Each archive holds the `kuna`
+# binary plus the SLEIGH `specs/` tree, laid out at the archive root exactly as
+# reverser_belt_mcp.kuna_backend.install_kuna expects:
+#
+#   kuna[.exe]
+#   specs/...
+#   LICENSE
+#   NOTICE
+#
+# Trigger by pushing a tag `kuna-v<version>` (or run manually with a version).
+# After the run, copy the per-target sha256 values from the publish job summary
+# into reverser_belt_mcp._kuna_release.SHA256 and bump KUNA_VERSION in the same
+# commit -- that deliberate step is the version pin the parser depends on.
+
+on:
+  push:
+    tags: ['kuna-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'kuna version (e.g. 0.1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            binary: kuna.exe
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            binary: kuna
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            binary: kuna
+          - target: x86_64-apple-darwin
+            runner: macos-13
+            binary: kuna
+          - target: aarch64-apple-darwin
+            runner: macos-14
+            binary: kuna
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V="${{ inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#kuna-v}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build kuna
+        shell: bash
+        run: |
+          cargo build --release -p kuna-cli \
+            --manifest-path vendor/kuna/decompiler/Cargo.toml \
+            --target ${{ matrix.target }}
+
+      - name: Stage archive contents
+        shell: bash
+        run: |
+          mkdir stage
+          cp "vendor/kuna/decompiler/target/${{ matrix.target }}/release/${{ matrix.binary }}" "stage/${{ matrix.binary }}"
+          cp -r vendor/kuna/specs stage/specs
+          cp vendor/kuna/LICENSE stage/LICENSE
+          cp vendor/kuna/NOTICE stage/NOTICE
+
+      - name: Pack + hash
+        id: pack
+        shell: bash
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          ARCHIVE="kuna-${V}-${{ matrix.target }}.tar.gz"
+          tar -C stage -czf "$ARCHIVE" "${{ matrix.binary }}" specs LICENSE NOTICE
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            SHA=$(shasum -a 256 "$ARCHIVE" | cut -d' ' -f1)
+          else
+            SHA=$(sha256sum "$ARCHIVE" | cut -d' ' -f1)
+          fi
+          printf '%s  %s\n' "$SHA" "$ARCHIVE" > "${ARCHIVE}.sha256"
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "### ${{ matrix.target }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "\"${{ matrix.target }}\": \"$SHA\"," >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kuna-${{ matrix.target }}
+          path: |
+            ${{ steps.pack.outputs.archive }}
+            ${{ steps.pack.outputs.archive }}.sha256
+          if-no-files-found: error
+
+  publish:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V="${{ inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#kuna-v}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Summarize SHA256 pin block
+        shell: bash
+        run: |
+          echo "## SHA256 pin block for reverser_belt_mcp._kuna_release.SHA256" >> "$GITHUB_STEP_SUMMARY"
+          echo '```python' >> "$GITHUB_STEP_SUMMARY"
+          echo 'SHA256: dict[str, str] = {' >> "$GITHUB_STEP_SUMMARY"
+          for f in dist/*.tar.gz.sha256; do
+            SHA=$(cut -d' ' -f1 "$f")
+            NAME=$(basename "$f" .tar.gz.sha256)
+            TARGET="${NAME#kuna-${{ steps.ver.outputs.version }}-}"
+            echo "    \"$TARGET\": \"$SHA\"," >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo '}' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="kuna-v${{ steps.ver.outputs.version }}"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+                 --title "kuna ${{ steps.ver.outputs.version }}" \
+                 --notes "Prebuilt kuna decompiler backend for reverser-belt-mcp (pinned build ${{ steps.ver.outputs.version }})."
+          gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 --repo "$GITHUB_REPOSITORY" --clobber

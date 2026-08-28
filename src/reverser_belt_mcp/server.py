@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import threading
 import time as _time
 from pathlib import Path
@@ -2939,8 +2940,32 @@ def _warmup_frontend() -> None:
         )
 
 
+def _ensure_kuna_backend() -> None:
+    """Provision the pinned kuna backend on startup unless opted out.
+
+    Set ``REVERSER_BELT_NO_AUTO_INSTALL=1`` to skip (air-gapped hosts, CI, or
+    when ``KUNA_BIN`` already points at a local build). Failures are non-fatal:
+    the server still starts and reports the backend as unhealthy.
+    """
+    if os.environ.get("REVERSER_BELT_NO_AUTO_INSTALL", "").lower() in ("1", "true", "yes"):
+        return
+    from .kuna_backend import ensure_kuna
+
+    try:
+        path = ensure_kuna()
+    except (OSError, RuntimeError) as exc:
+        print(
+            f"[reverser-belt] kuna backend unavailable ({exc}); "
+            f"set KUNA_BIN or run reverser-belt-install-kuna",
+            file=sys.stderr,
+        )
+        return
+    print(f"[reverser-belt] kuna backend ready: {path}", file=sys.stderr)
+
+
 def main() -> None:
     """Entry point for stdio MCP server."""
+    _ensure_kuna_backend()
     _warmup_frontend()
     transport = os.environ.get("REVERSER_BELT_MCP_TRANSPORT", "stdio")
     mcp.run(transport=transport)
@@ -2948,6 +2973,7 @@ def main() -> None:
 
 def main_http() -> None:
     """Entry point for HTTP API server (mirrors every MCP tool as POST)."""
+    _ensure_kuna_backend()
     _warmup_frontend()
     from .http_api import run_http
     run_http()

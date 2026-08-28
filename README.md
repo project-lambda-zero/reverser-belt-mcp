@@ -17,7 +17,7 @@ Every binary-analysis MCP server that exists right now is dogwater. You call dec
 
 This one doesn't do that. Every single tool either gives you the answer immediately from cache or tells you exactly what's happening: "worker is indexing the binary, give me a few seconds." Then it processes in the background while you go do other things. Ten agents can hammer the same binary simultaneously and nobody blocks anyone.
 
-The decompiler backend is [kuna](https://github.com/nickcano/kuna) -- a Rust reimplementation of Ghidra's SLEIGH-based decompiler -- paired with [LIEF](https://lief.re/) for PE/ELF structural metadata (imports, exports, segments, mitigations). No commercial license required at all. The server process itself never invokes the decompiler; workers run kuna and LIEF and write results to disk, and the server only reads the cache.
+The decompiler backend is [kuna](vendor/kuna) -- a Rust reimplementation of Ghidra's SLEIGH-based decompiler -- paired with [LIEF](https://lief.re/) for PE/ELF structural metadata (imports, exports, segments, mitigations). No commercial license required at all. The server process itself never invokes the decompiler; workers run kuna and LIEF and write results to disk, and the server only reads the cache.
 
 84 tools. CAPA rules. YARA generation. Miasm symbolic execution. CFF detection heuristics. Multi-format (PE, ELF). API hash resolution (108 algorithms, 1.4M precomputed entries). Encrypted string decryption. Capability verification. Function decompilation via kuna's `decompile-all --json` load-once model with per-function watchdogs.
 
@@ -45,11 +45,19 @@ git clone https://github.com/echel0nn/reverser-belt-mcp
 cd reverser-belt-mcp
 pip install -e .
 
-# Build kuna separately (Rust toolchain required)
-# See https://github.com/nickcano/kuna for build instructions.
+# Fetch the pinned kuna backend (one time; also runs on first server start)
+reverser-belt-install-kuna
 ```
 
-Prerequisites: a `kuna` executable must be on `PATH` or pointed at via the `KUNA_BIN` environment variable. `pip install -e .` pulls `lief>=0.14.0` as a runtime dependency. No commercial license.
+The first server start provisions the pinned `kuna` build automatically: it downloads the per-platform archive (the `kuna` binary plus its SLEIGH `specs/`) into a per-user cache and verifies it against a recorded sha256. `reverser-belt-install-kuna` does the same step up front. No Rust toolchain required. If no published archive exists yet for your platform, the command prints exactly how to supply one (see overrides below).
+
+Overrides (environment variables):
+- `KUNA_BIN` -- path to an existing `kuna` binary, or a directory containing it; skips the download entirely.
+- `REVERSER_BELT_KUNA_DIR` -- directory for the managed install (default: the per-user cache dir).
+- `REVERSER_BELT_NO_AUTO_INSTALL=1` -- disable the first-start download (air-gapped hosts; pair with `KUNA_BIN`).
+- `REVERSER_BELT_KUNA_ARCHIVE` -- install from a local `.tar.gz` you built or mirrored; or `REVERSER_BELT_KUNA_URL` + `REVERSER_BELT_KUNA_SHA256` for a self-hosted mirror.
+
+The kuna source is vendored under [`vendor/kuna`](vendor/kuna); release archives are cross-built by `.github/workflows/kuna-release.yml`. `pip install -e .` pulls `lief>=0.14.0` as a runtime dependency. No commercial license.
 
 MCP config:
 
@@ -239,7 +247,7 @@ Everything reimplemented from scratch. No code copied. Just inspired by brillian
 
 | Project | What we learned | License |
 |---|---|---|
-| [kuna](https://github.com/nickcano/kuna) | Ghidra-ported SLEIGH decompiler that replaces the commercial backend | Apache-2.0 |
+| [kuna](vendor/kuna) | Ghidra-ported SLEIGH decompiler that replaces the commercial backend | Apache-2.0 |
 | [LIEF](https://lief.re/) | PE/ELF parsing for imports, exports, segments, mitigations | Apache-2.0 |
 | [CAPA](https://github.com/mandiant/capa) | 678 behavioral rules + 106 ATT&CK technique mappings | Apache-2.0 |
 | [FLOSS](https://github.com/mandiant/flare-floss) | Stack string detection via virtual buffer + MOV width handling | Apache-2.0 |
