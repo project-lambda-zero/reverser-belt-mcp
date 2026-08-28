@@ -5,18 +5,18 @@ import json
 from pathlib import Path
 
 from reverser_belt_mcp.config import load_settings
-from reverser_belt_mcp.session import IDABinarySessionManager
+from reverser_belt_mcp.session import BinarySessionManager
 
 DEFAULT_BINARY = None
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Smoke-test minimal IDA MCP implementation")
+    parser = argparse.ArgumentParser(description="Smoke-test minimal Reverser Belt MCP implementation")
     parser.add_argument("--binary", type=Path, required=True, help="Path to a local test binary (not committed)")
     args = parser.parse_args()
 
     settings = load_settings()
-    mgr = IDABinarySessionManager(settings)
+    mgr = BinarySessionManager(settings)
 
     rec = mgr.open_binary(str(args.binary.resolve()))
     funcs = mgr.list_functions(

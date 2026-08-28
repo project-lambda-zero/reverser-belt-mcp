@@ -4,7 +4,7 @@ One worker per binary. Spawned by the lifecycle manager when the .i64
 is ready. Watches request_queue.jsonl for work, processes it, writes
 results to the shared cache directory.
 
-The MCP server NEVER imports idalib. Only workers do.
+The MCP server never invokes the decompiler in-process. Only workers do.
 
 Usage:
     python -m reverser_belt_mcp.binary_worker \\
@@ -101,7 +101,7 @@ def run_worker(sha256: str, cache_dir: Path, idle_timeout: int = 900) -> None:
         candidates = list(workspace.glob("*.exe")) + list(workspace.glob("*.EXE"))
     else:
         candidates = [f for f in workspace.iterdir() if f.is_file()]
-    # Exclude IDA artifact files
+    # Exclude analysis artifact files
     candidates = [f for f in candidates if f.suffix.lower() not in
                   (".i64", ".idb", ".asm", ".id0", ".id1", ".id2", ".nam", ".til",
                    ".json", ".jsonl", ".log", ".processing")]
@@ -382,7 +382,7 @@ def _handle_search_pattern(req, sha_dir, patterns_dir, current_gen):
 
 
 def _handle_tool(req, sha_dir, results_dir, current_gen):
-    """Run any IDA tool via worker dispatch and cache the result.
+    """Run any worker tool via dispatch and cache the result.
 
     Translates queue request format to dispatch params format:
     - queue uses 'target' for address_or_name
@@ -445,7 +445,7 @@ def _handle_mutation(req, sha_dir, gen, write_results_dir, decompile_dir):
 
 
 def _build_session_stub(sha_dir: Path):
-    """Build a minimal IDABinarySessionManager over the already-open database.
+    """Build a minimal BinarySessionManager over the already-open database.
 
     The stub provides enough state for @requires decorators and all
     session methods to work. The binary is already loaded in this process,
@@ -454,7 +454,7 @@ def _build_session_stub(sha_dir: Path):
     from reverser_belt_mcp.config import load_settings
     from reverser_belt_mcp.function_index import FunctionIndex
     from reverser_belt_mcp.lifecycle import BinaryLifecycle, BinaryState
-    from reverser_belt_mcp.session import BinaryRecord, IDABinarySessionManager
+    from reverser_belt_mcp.session import BinaryRecord, BinarySessionManager
 
     settings = load_settings()
     sha = sha_dir.name
@@ -510,7 +510,7 @@ def _build_session_stub(sha_dir: Path):
     except Exception as exc:
         print(f"[worker] get_mitigations failed: {exc}", file=sys.stderr, flush=True)
 
-    mgr = IDABinarySessionManager.__new__(IDABinarySessionManager)
+    mgr = BinarySessionManager.__new__(BinarySessionManager)
     mgr.settings = settings
     mgr._records = {}
     mgr._active_binary_id = binary_id
@@ -586,7 +586,7 @@ def _find_binary_path(sha_dir: Path) -> Path:
         candidates = list(workspace.glob("*.exe")) + list(workspace.glob("*.EXE"))
     else:
         candidates = [f for f in workspace.iterdir() if f.is_file()]
-    # Exclude IDA artifact files
+    # Exclude analysis artifact files
     candidates = [f for f in candidates if f.suffix.lower() not in
                   (".i64", ".idb", ".asm", ".id0", ".id1", ".id2", ".nam", ".til",
                    ".json", ".jsonl", ".log", ".processing")]

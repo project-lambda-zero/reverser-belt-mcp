@@ -1,6 +1,6 @@
 """Structured response envelope for tools with no Kuna backend equivalent.
 
-Tools tied to Hex-Rays-specific internals (microcode, CTree-to-SMT proofs,
+Tools tied to the previous backend's internals (microcode, typed-AST-to-SMT proofs,
 decompiler warning logs) have no equivalent under the Kuna decompiler backend.
 Rather than hang, crash, or return an empty string, they emit a structured
 envelope so the MCP tool surface stays intact and consumers can branch on

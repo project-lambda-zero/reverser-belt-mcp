@@ -46,9 +46,9 @@ def warm_app(monkeypatch):
     ``_fe()``.
     """
     tmp = Path(tempfile.mkdtemp(prefix="kuna_health_"))
-    monkeypatch.setenv("IDA_HEADLESS_MCP_CACHE_DIR", str(tmp / "cache"))
-    monkeypatch.setenv("IDA_HEADLESS_MCP_PROJECT_DIR", str(tmp / "projects"))
-    monkeypatch.setenv("IDA_HEADLESS_MCP_IDA_DIR", str(tmp / "ida"))
+    monkeypatch.setenv("REVERSER_BELT_MCP_CACHE_DIR", str(tmp / "cache"))
+    monkeypatch.setenv("REVERSER_BELT_MCP_PROJECT_DIR", str(tmp / "projects"))
+    monkeypatch.setenv("REVERSER_BELT_MCP_IDA_DIR", str(tmp / "ida"))
     # Never spawn a real worker subprocess while the lifespan warms _fe().
     monkeypatch.setattr(LifecycleManager, "_start_arbiter", lambda self: None)
     # Force _fe() to rebuild its singleton against the temp cache dir.

@@ -6,8 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Path to kuna decompiler binary (must be on PATH or set to an absolute path)
 export KUNA_BIN="${KUNA_BIN:-$SCRIPT_DIR/tools/kuna}"
-export IDA_HEADLESS_MCP_CACHE_DIR="${IDA_HEADLESS_MCP_CACHE_DIR:-$SCRIPT_DIR/cache}"
+export REVERSER_BELT_MCP_CACHE_DIR="${REVERSER_BELT_MCP_CACHE_DIR:-$SCRIPT_DIR/cache}"
 # Limits concurrent kuna decompiler worker processes
-export IDA_HEADLESS_MCP_MAX_CONCURRENT_IDA="${IDA_HEADLESS_MCP_MAX_CONCURRENT_IDA:-2}"
+export REVERSER_BELT_MCP_MAX_CONCURRENT_WORKERS="${REVERSER_BELT_MCP_MAX_CONCURRENT_WORKERS:-2}"
 
 exec python -m reverser_belt_mcp.server "$@"

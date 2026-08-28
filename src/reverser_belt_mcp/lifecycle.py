@@ -7,7 +7,7 @@ The Arbiter thread runs every 2s:
   1. Reaps dead worker processes
   2. Spawns workers for binaries with pending queues
   3. Enforces max_workers via LRU eviction
-  4. Staggers cold starts by 3s to avoid idalib DLL race
+  4. Staggers cold starts by 3s to avoid worker cold-start contention
 """
 from __future__ import annotations
 
@@ -93,9 +93,8 @@ class BinaryLifecycle:
 class LifecycleManager:
     """Manages binary lifecycles with arbiter-supervised worker pool."""
 
-    def __init__(self, cache_dir: Path, ida_dir: Path, max_workers: int = 10) -> None:
+    def __init__(self, cache_dir: Path, max_workers: int = 10) -> None:
         self.cache_dir = cache_dir
-        self.ida_dir = ida_dir
         self.max_workers = max_workers
         self._lifecycles: dict[str, BinaryLifecycle] = {}
         self._worker_procs: dict[str, subprocess.Popen] = {}
@@ -247,7 +246,7 @@ class LifecycleManager:
                     try:
                         f.unlink()
                     except OSError:
-                        pass  # Best-effort lock cleanup; file may be held by another IDA instance
+                        pass  # Best-effort lock cleanup; file may be held by another process
 
         try:
             src_dir = str(Path(__file__).resolve().parent.parent)
@@ -257,11 +256,9 @@ class LifecycleManager:
                 env["PYTHONPATH"] = src_dir + (os.pathsep + pp if pp else "")
             # stdin=DEVNULL: workers must NOT inherit the MCP server's stdin.
             # The MCP server reads JSON-RPC from stdin. If a child inherits it,
-            # idalib's init_library may read from it, stealing MCP messages or
-            # corrupting the stream. This was the root cause of workers dying
-            # silently after open_database -- proven by concurrent idalib working
-            # fine when spawned from a standalone Python process (stdin=terminal)
-            # but crashing when spawned from the MCP server (stdin=JSON-RPC pipe).
+            # any read the worker performs on that pipe steals framed MCP
+            # messages or corrupts the stream. Detaching the child's stdin keeps
+            # the JSON-RPC channel owned solely by the server process.
             proc = subprocess.Popen(
                 [
                     sys.executable, '-m', 'reverser_belt_mcp.binary_worker',

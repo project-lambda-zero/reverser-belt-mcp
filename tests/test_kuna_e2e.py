@@ -15,7 +15,7 @@ The test is hermetic and deterministic:
 * The subprocess-spawning arbiter is neutralized. Indexing is performed by
   calling the real ``cache_generator.generate_cache`` (the exact routine the
   worker runs), and the ``imports``/``exports`` result caches are produced by
-  the real ``binary_worker._handle_tool`` dispatch (LIEF-backed, no IDA).
+  the real ``binary_worker._handle_tool`` dispatch (LIEF-backed, no decompiler).
 
 Every server-side read path (``open_binary``, ``list_functions``,
 ``decompile``, ``imports``, ``exports``, ``checksec``) is the production code.
@@ -89,9 +89,9 @@ def e2e_env(monkeypatch):
 
     tmp = Path(tempfile.mkdtemp(prefix="kuna_e2e_"))
     cache_dir = tmp / "cache"
-    monkeypatch.setenv("IDA_HEADLESS_MCP_CACHE_DIR", str(cache_dir))
-    monkeypatch.setenv("IDA_HEADLESS_MCP_PROJECT_DIR", str(tmp / "projects"))
-    monkeypatch.setenv("IDA_HEADLESS_MCP_IDA_DIR", str(tmp / "ida"))
+    monkeypatch.setenv("REVERSER_BELT_MCP_CACHE_DIR", str(cache_dir))
+    monkeypatch.setenv("REVERSER_BELT_MCP_PROJECT_DIR", str(tmp / "projects"))
+    monkeypatch.setenv("REVERSER_BELT_MCP_IDA_DIR", str(tmp / "ida"))
 
     # Never spawn a real worker subprocess during the test.
     monkeypatch.setattr(LifecycleManager, "_start_arbiter", lambda self: None)

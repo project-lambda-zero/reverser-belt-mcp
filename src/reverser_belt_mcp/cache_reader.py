@@ -1,6 +1,6 @@
 """Cache reader -- the MCP server's only data source.
 
-The MCP server NEVER imports idalib. It reads results from the shared
+The MCP server never invokes the decompiler in-process. It reads results from the shared
 cache directory. If a result isn't cached, it queues the request and
 returns {"status": "pending"}.
 
@@ -230,7 +230,7 @@ class CacheReader:
 
 
 def pe_mitigations(path: Path) -> dict[str, Any]:
-    """Parse PE header for security mitigations. No IDA needed."""
+    """Parse PE header for security mitigations. No worker needed."""
     import struct
 
     data = path.read_bytes()

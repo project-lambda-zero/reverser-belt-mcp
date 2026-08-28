@@ -75,7 +75,7 @@ async def _lifespan(_app: FastAPI):
 def create_app() -> FastAPI:
     """Build a FastAPI app with one POST route per MCP tool."""
     app = FastAPI(
-        title="IDA Headless MCP -- HTTP API",
+        title="Reverser Belt MCP -- HTTP API",
         description="HTTP transport mirroring the MCP stdio tool surface.",
         version="0.1.0",
         lifespan=_lifespan,
@@ -104,7 +104,7 @@ def create_app() -> FastAPI:
         suffix = Path(file.filename).suffix or ""
         try:
             with tempfile.NamedTemporaryFile(
-                delete=False, suffix=suffix, prefix="ida_upload_",
+                delete=False, suffix=suffix, prefix="rbm_upload_",
             ) as tmp:
                 while chunk := await file.read(1024 * 1024):
                     tmp.write(chunk)
@@ -142,11 +142,11 @@ def create_app() -> FastAPI:
 def run_http() -> None:
     """Run the HTTP API server with uvicorn.
 
-    Host: ``IDA_HEADLESS_HTTP_HOST`` (default ``127.0.0.1``).
-    Port: ``IDA_HEADLESS_HTTP_PORT`` (default ``18821``).
+    Host: ``REVERSER_BELT_HTTP_HOST`` (default ``127.0.0.1``).
+    Port: ``REVERSER_BELT_HTTP_PORT`` (default ``18821``).
     """
     import uvicorn  # local import: stdio path doesn't need uvicorn loaded
 
-    host = os.environ.get("IDA_HEADLESS_HTTP_HOST", "127.0.0.1")
-    port = int(os.environ.get("IDA_HEADLESS_HTTP_PORT", "18821"))
+    host = os.environ.get("REVERSER_BELT_HTTP_HOST", "127.0.0.1")
+    port = int(os.environ.get("REVERSER_BELT_HTTP_PORT", "18821"))
     uvicorn.run(create_app(), host=host, port=port, log_level="info")

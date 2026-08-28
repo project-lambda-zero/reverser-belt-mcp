@@ -1,7 +1,7 @@
-"""Miasm-based analysis tools \u2014 run server-side, no idalib needed.
+"""Miasm-based analysis tools \u2014 run server-side, no worker needed.
 
 These tools operate on raw binary bytes read from the workspace PE file.
-They do NOT require a worker process or idalib. Results are instant.
+They do NOT require a worker process. Results are instant.
 
 Capabilities:
   - Disassembly (miasm's own engine, multi-arch)

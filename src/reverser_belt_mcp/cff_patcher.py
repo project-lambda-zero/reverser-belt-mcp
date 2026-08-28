@@ -2,7 +2,7 @@
 
 Takes the deflattened state machine and the raw disassembly, computes byte
 patches that replace dispatcher-loop jumps with direct handler-to-handler
-jumps. After patching, Hex-Rays can decompile the function.
+jumps. After patching, the decompiler can recover the function.
 
 Architecture: x86_64 only (JMP rel32 = E9, Jcc rel32 = 0F 8x).
 """

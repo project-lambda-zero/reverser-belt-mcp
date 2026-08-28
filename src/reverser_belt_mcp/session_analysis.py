@@ -1,6 +1,6 @@
 """Analysis, query, symbolic execution, recovery, and diff tools.
 
-This mixin class is composed into :class:`IDABinarySessionManager`. Methods
+This mixin class is composed into :class:`BinarySessionManager`. Methods
 access host attributes such as ``self._indices``, ``self._require``,
 ``self._activate``, ``self._decompile_sync``, ``self._pattern_cache_path``,
 ``self.decompile``, ``self.diff_binary``, and ``self.diff_function`` -- all
@@ -290,14 +290,14 @@ class AnalysisMixin:
     def recover_class_hierarchy(self, binary_id: str) -> dict[str, Any]:
         """Recover C++ class hierarchy from vtables.
 
-        The vtable constructor resolution step depends on the IDA
+        The vtable constructor resolution step depends on a
         cross-reference database, which the kuna backend does not expose, so
         this tool reports an unsupported status instead of partial results.
         """
         self._require(binary_id)
         return unsupported_tool_response(
             "recover_class_hierarchy",
-            "Requires IDA cross-reference database for vtable constructor "
+            "Requires a cross-reference database for vtable constructor "
             "resolution; not available with kuna backend",
         )
 

@@ -1,4 +1,4 @@
-"""Control-Flow Flattening (CFF) analysis -- server-side, no idalib needed.
+"""Control-Flow Flattening (CFF) analysis -- server-side, no worker needed.
 
 Public helpers: ``disassemble_function``, ``detect_cff``, ``deflat_function``,
 ``emulate_concrete``. Pattern detectors live in

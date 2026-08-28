@@ -31,7 +31,7 @@ def test_find_binary_path(custom_tmp_dir):
     workspace = custom_tmp_dir / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
 
-    # Exclude IDA artifacts
+    # Exclude analysis artifacts
     (workspace / "dummy.i64").touch()
     (workspace / "dummy.json").touch()
 

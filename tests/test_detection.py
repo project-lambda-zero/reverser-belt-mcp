@@ -10,13 +10,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from reverser_belt_mcp.function_index import FunctionIndex, FunctionIndexEntry
 from reverser_belt_mcp.lifecycle import BinaryState
-from reverser_belt_mcp.session import BinaryRecord, IDABinarySessionManager
+from reverser_belt_mcp.session import BinaryRecord, BinarySessionManager
 
 
 def test_capa_scan_success():
     """Verify that capa_scan correctly evaluates rules against user entries."""
     # 1. Stub the manager
-    mgr = IDABinarySessionManager.__new__(IDABinarySessionManager)
+    mgr = BinarySessionManager.__new__(BinarySessionManager)
 
     # 2. Populate records and indices
     binary_id = "b_test_binary"
@@ -133,7 +133,7 @@ def test_capa_scan_success():
 
 def test_classify_behavior_success():
     """Verify that classify_behavior correctly maps APIs using data/api_categories.json."""
-    mgr = IDABinarySessionManager.__new__(IDABinarySessionManager)
+    mgr = BinarySessionManager.__new__(BinarySessionManager)
     binary_id = "b_test_binary"
     mgr._active_binary_id = binary_id
     mgr._require = lambda bid: mgr._records[bid]
@@ -218,7 +218,7 @@ def test_classify_behavior_success():
 def test_resolve_api_hashes_success():
     """Verify that resolve_api_hashes extracts constants and resolves them."""
     import json
-    mgr = IDABinarySessionManager.__new__(IDABinarySessionManager)
+    mgr = BinarySessionManager.__new__(BinarySessionManager)
     binary_id = "b_test_binary"
     mgr._active_binary_id = binary_id
     mgr._require = lambda bid: mgr._records[bid]
@@ -366,7 +366,7 @@ def test_detect_crypto_primitives_success():
     assert "Base64_alphabet" in found_types
 
     # 2. Test through the Session Manager Integration
-    mgr = IDABinarySessionManager.__new__(IDABinarySessionManager)
+    mgr = BinarySessionManager.__new__(BinarySessionManager)
     binary_id = "b_test_binary"
     mgr._active_binary_id = binary_id
     mgr._require = lambda bid: mgr._records[bid]
@@ -485,7 +485,7 @@ def test_detect_crypto_primitives_success():
 
 def test_detect_anti_analysis_success():
     """Verify that detect_anti_analysis successfully identifies evasive techniques."""
-    mgr = IDABinarySessionManager.__new__(IDABinarySessionManager)
+    mgr = BinarySessionManager.__new__(BinarySessionManager)
     binary_id = "b_test_binary"
     mgr._active_binary_id = binary_id
     mgr._require = lambda bid: mgr._records[bid]
@@ -573,7 +573,7 @@ def test_detect_anti_analysis_success():
 
 def test_classify_strings_success():
     """Verify that classify_strings correctly classifies string references by format."""
-    mgr = IDABinarySessionManager.__new__(IDABinarySessionManager)
+    mgr = BinarySessionManager.__new__(BinarySessionManager)
     binary_id = "b_test_binary"
     mgr._active_binary_id = binary_id
     mgr._require = lambda bid: mgr._records[bid]

@@ -409,7 +409,7 @@ def _detect_inheritance_from_constructors(
 
     # Signal 2: constructor A calls constructor B; B writes the base
     # vtable, A writes the derived vtable. Match callees by name
-    # (case-insensitive) since IDA may normalize symbols differently.
+    # (case-insensitive) since the decompiler may normalize symbols differently.
     name_to_callees: dict[str, set[str]] = {}
     for f in function_index:
         fname = f.get("name") or ""

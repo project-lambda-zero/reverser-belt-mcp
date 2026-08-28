@@ -124,7 +124,7 @@ def main() -> int:
         print(f"  {len(tools)} tools")
         results["tools/list"] = f"OK ({len(tools)})"
 
-        # Open IrfanView (the heavy one -- IDA analysis)
+        # Open IrfanView (the heavy one -- full analysis)
         print("[3] open_binary (IrfanView, expect ~30s)...")
         t0 = time.monotonic()
         data = client.tool("open_binary", {"path": BINARY}, timeout=300)

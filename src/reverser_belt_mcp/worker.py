@@ -1,4 +1,4 @@
-"""IDA worker subprocess -- owns one idalib instance, processes commands via stdin/stdout JSON-RPC."""
+"""Worker subprocess -- owns one decompiler session, processes commands via stdin/stdout JSON-RPC."""
 from __future__ import annotations
 
 import json
@@ -12,22 +12,22 @@ __all__ = ["run_worker"]
 
 def run_worker() -> None:
     """Main loop: read JSON-RPC from stdin, dispatch to session manager, write response to stdout."""
-    # Bootstrap IDA in this process
+    # Bootstrap the decompiler in this process
     src_dir = Path(__file__).resolve().parent.parent
     if str(src_dir) not in sys.path:
         sys.path.insert(0, str(src_dir))
 
     from .config import load_settings
-    from .session import IDABinarySessionManager
+    from .session import BinarySessionManager
 
     settings = load_settings()
-    mgr = IDABinarySessionManager(settings)
+    mgr = BinarySessionManager(settings)
 
-    # Redirect IDA noise to stderr so stdout stays clean for JSON-RPC
+    # Redirect decompiler noise to stderr so stdout stays clean for JSON-RPC
     try:
         mgr._ida.enable_console_messages(False)
     except (AttributeError, RuntimeError) as exc:
-        # Console redirect failed -- IDA noise may now leak into stdout and
+        # Console redirect failed -- decompiler noise may now leak into stdout and
         # corrupt JSON-RPC frames. Surface to stderr so the parent (lifecycle.py)
         # captures it in the worker stderr log instead of going silent.
         print(f"[worker] enable_console_messages failed: {exc}", file=sys.stderr, flush=True)

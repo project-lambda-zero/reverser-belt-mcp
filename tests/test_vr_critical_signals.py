@@ -70,9 +70,9 @@ def indexed_binary(monkeypatch):
     """
     tmp = Path(tempfile.mkdtemp(prefix="vr_signals_"))
     cache_dir = tmp / "cache"
-    monkeypatch.setenv("IDA_HEADLESS_MCP_CACHE_DIR", str(cache_dir))
-    monkeypatch.setenv("IDA_HEADLESS_MCP_PROJECT_DIR", str(tmp / "projects"))
-    monkeypatch.setenv("IDA_HEADLESS_MCP_IDA_DIR", str(tmp / "ida"))
+    monkeypatch.setenv("REVERSER_BELT_MCP_CACHE_DIR", str(cache_dir))
+    monkeypatch.setenv("REVERSER_BELT_MCP_PROJECT_DIR", str(tmp / "projects"))
+    monkeypatch.setenv("REVERSER_BELT_MCP_IDA_DIR", str(tmp / "ida"))
 
     # Never spawn a real worker subprocess; drive the dispatch inline instead.
     monkeypatch.setattr(LifecycleManager, "_start_arbiter", lambda self: None)

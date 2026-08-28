@@ -1,6 +1,6 @@
 """Pure-python PE reader: VA->file translation, string extraction, memory reads.
 
-The frontend already has the binary file on disk (workspace dir) before IDA
+The frontend already has the binary file on disk (workspace dir) before the worker
 ever touches it. Anything that boils down to "read bytes from this address
 in the loaded image" or "walk every printable string" does NOT need to wait
 for the worker -- it can be computed synchronously from the PE on disk.
@@ -8,9 +8,9 @@ for the worker -- it can be computed synchronously from the PE on disk.
 This module backs the ``list_strings``, ``read_memory``, and
 ``get_string_at`` MCP tools. Pure stdlib (struct + re), no pefile / lief
 dependency, so it loads instantly and works for the malware-analysis common
-case (PE32 + PE32+ Windows binaries). The exact-same heuristic IDA's
+case (PE32 + PE32+ Windows binaries). The exact-same heuristic a disassembler's
 ``strings`` window uses for printable ASCII / UTF-16LE is replicated here
-so the agent sees consistent output between IDA's view and this tool's
+so the agent sees consistent output between the decompiler's view and this tool's
 output.
 """
 from __future__ import annotations

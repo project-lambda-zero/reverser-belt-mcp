@@ -1,6 +1,6 @@
-"""Detection tool implementations for ``IDABinarySessionManager``.
+"""Detection tool implementations for ``BinarySessionManager``.
 
-This mixin class is composed into :class:`IDABinarySessionManager` and groups
+This mixin class is composed into :class:`BinarySessionManager` and groups
 the malware/behavior/string detection style methods. Methods access host
 attributes such as ``self._indices`` and ``self._require``; those are owned by
 the core class.
@@ -49,34 +49,34 @@ def _get_all_strings(rec: Any, index: Any) -> set[str]:
 
 
 class DetectionMixin:
-    """Detection tool implementations for IDABinarySessionManager."""
+    """Detection tool implementations for BinarySessionManager."""
 
     @requires(None)
     def detect_stack_strings(self, binary_id: str, address_or_name: str) -> dict:
         """Detect strings constructed on the stack at runtime.
 
         Reconstructing stack strings requires per-instruction operand
-        decoding from the IDA disassembler, which the kuna backend does not
+        decoding from an instruction disassembler, which the kuna backend does not
         expose, so this tool reports an unsupported status.
         """
         self._require(binary_id)
         return unsupported_tool_response(
             "detect_stack_strings",
-            "Requires IDA instruction decoder; not available with kuna backend",
+            "Requires an instruction decoder; not available with kuna backend",
         )
 
     @requires(None)
     def generate_yara_rule(self, binary_id: str, address_or_name: str) -> dict:
         """Generate a YARA rule from a function's basic blocks.
 
-        Byte-accurate rule generation with relocation masking requires the
-        IDA instruction decoder and fixup data, which the kuna backend does
+        Byte-accurate rule generation with relocation masking requires an
+        instruction decoder and fixup data, which the kuna backend does
         not expose, so this tool reports an unsupported status.
         """
         self._require(binary_id)
         return unsupported_tool_response(
             "generate_yara_rule",
-            "Requires IDA instruction decoder and relocation data; not "
+            "Requires an instruction decoder and relocation data; not "
             "available with kuna backend",
         )
 

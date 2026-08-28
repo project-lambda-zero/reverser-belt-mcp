@@ -61,7 +61,7 @@ MCP config:
     "env": {
       "PYTHONPATH": "/path/to/reverser-belt-mcp/src",
       "KUNA_BIN": "/path/to/kuna.exe",
-      "IDA_HEADLESS_MCP_CACHE_DIR": "/path/to/reverser-belt-mcp/cache"
+      "REVERSER_BELT_MCP_CACHE_DIR": "/path/to/reverser-belt-mcp/cache"
     }
   }
 }
@@ -70,10 +70,10 @@ MCP config:
 For the HTTP transport (used by AILA and any long-lived integration that needs to survive client disconnects):
 
 ```bash
-IDA_HEADLESS_MCP_TRANSPORT=http python -m reverser_belt_mcp.server
-# Listens on http://127.0.0.1:18821 (env IDA_HEADLESS_HTTP_PORT, host IDA_HEADLESS_HTTP_HOST)
+REVERSER_BELT_MCP_TRANSPORT=http python -m reverser_belt_mcp.server
+# Listens on http://127.0.0.1:18821 (env REVERSER_BELT_HTTP_PORT, host REVERSER_BELT_HTTP_HOST)
 # The legacy FastMCP SSE transport is still available on port 18820 via
-# IDA_HEADLESS_MCP_PORT, but AILA and other production integrations should use
+# REVERSER_BELT_MCP_PORT, but AILA and other production integrations should use
 # the HTTP transport on 18821.
 ```
 

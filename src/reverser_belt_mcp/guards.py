@@ -8,13 +8,13 @@ Usage:
     class SessionManager:
         @requires(BinaryState.ACTIVE)
         def decompile(self, binary_id, ...):
-            ...  # IDA is guaranteed open when this runs
+            ...  # the binary is guaranteed indexed when this runs
 
         @requires(BinaryState.INDEXED)
         def search_pattern(self, binary_id, ...):
             ...  # index is guaranteed loaded when this runs
 
-        @requires(None)  # no IDA needed
+        @requires(None)  # no worker needed
         def checksec(self, binary_id, ...):
             ...
 """
@@ -37,7 +37,7 @@ def requires(min_state: BinaryState | None):
 
     Args:
         min_state: Minimum :class:`BinaryState` required, or ``None`` when
-            the tool does not need IDA at all.
+            the tool does not need an indexed binary at all.
 
     Returns:
         A decorator that wraps a tool method on ``SessionManager``.
@@ -46,7 +46,7 @@ def requires(min_state: BinaryState | None):
         @functools.wraps(method)
         def wrapper(self, binary_id: str, *args: Any, **kwargs: Any) -> Any:
             if min_state is None:
-                # No IDA needed -- just check the binary exists
+                # No worker needed -- just check the binary exists
                 self._require(binary_id)
                 return method(self, binary_id, *args, **kwargs)
 

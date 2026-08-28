@@ -1,10 +1,10 @@
-"""MCP server -- pure cache reader, NEVER imports idalib.
+"""MCP server -- pure cache reader, never invokes the decompiler in-process.
 
 Every tool call either:
   1. Returns a cached result instantly
   2. Queues a request for the background worker and returns {status: "pending"}
 
-All IDA work happens in binary_worker processes spawned by the lifecycle manager.
+All decompilation happens in binary_worker processes spawned by the lifecycle manager.
 The shared filesystem cache is the only communication channel.
 """
 
@@ -26,37 +26,36 @@ from .lifecycle import BinaryState, LifecycleManager
 from .unsupported import unsupported_tool_response
 
 _MICROCODE_UNSUPPORTED_REASON = (
-    "Requires Hex-Rays microcode engine; not available with kuna backend"
+    "Requires a microcode-level IR engine; not available with kuna backend"
 )
 
 _SMT_PROOF_UNSUPPORTED_REASON = (
-    "Requires Hex-Rays CTree AST for SMT encoding; not available with kuna backend"
+    "Requires a typed decompiler AST for SMT encoding; not available with kuna backend"
 )
 
 _CTREE_UNSUPPORTED_REASON = (
-    "Requires Hex-Rays CTree/microcode analysis; not available with kuna backend"
+    "Requires typed-AST or microcode analysis; not available with kuna backend"
 )
 
 __all__ = ["create_server", "main", "main_http"]
 
 mcp = FastMCP(
-    "IDA Headless MCP",
+    "Reverser Belt MCP",
     json_response=True,
     host="127.0.0.1",
-    port=int(os.environ.get("IDA_HEADLESS_MCP_PORT", "18820")),
+    port=int(os.environ.get("REVERSER_BELT_MCP_PORT", "18820")),
 )
 
 
 class _Frontend:
-    """Pure cache reader and lifecycle manager with zero IDA imports."""
+    """Pure cache reader and lifecycle manager with zero decompiler imports."""
 
     def __init__(self) -> None:
         self.settings = load_settings()
         self.cache = CacheReader(self.settings.cache_dir)
         self.lifecycle = LifecycleManager(
             self.settings.cache_dir,
-            self.settings.ida_dir,
-            max_workers=self.settings.max_concurrent_ida,
+            max_workers=self.settings.max_concurrent_workers,
         )
         self.lifecycle.recover_all()
         self._binaries: dict[str, dict[str, Any]] = {}
@@ -136,18 +135,18 @@ class _Frontend:
           1. The workspace dir under this server's cache_dir. Common
              case -- ``open_binary`` copies the upload into
              ``<cache_dir>/<sha>/workspace/<filename>`` when
-             registering. Skips IDA artifact extensions (``.i64`` /
+             registering. Skips analysis artifact extensions (``.i64`` /
              ``.idb`` / ``.asm`` / ``.id?`` / ``.nam`` / ``.til``)
-             which are IDA outputs, not source.
+             which are analysis outputs, not source.
           2. ``lifecycle.original_path`` -- the path the binary was
              registered FROM. When the server was started against a
-             cache that holds IDA artifacts but not the source bytes
+             cache that holds analysis artifacts but not the source bytes
              (e.g. another harness's cache dir was passed via
-             ``IDA_HEADLESS_MCP_CACHE_DIR`` and the source bytes
+             ``REVERSER_BELT_MCP_CACHE_DIR`` and the source bytes
              live in yet another directory), the original_path field
              on state.json still points at the source. PE-reader-
              family tools (``list_strings`` / ``read_memory`` /
-             ``get_string_at``) need bytes, not IDA artifacts --
+             ``get_string_at``) need bytes, not analysis artifacts --
              this fallback lets them read from the original
              location even when the workspace dir is artifact-only.
         """
@@ -211,14 +210,14 @@ class _Frontend:
         # Build a human-readable message from best available info
         action_messages = {
             "alive": "Worker is running. Result will be cached shortly.",
-            "spawning": "Worker is starting. IDA bootstrap takes ~15s, then your request processes.",
+            "spawning": "Worker is starting. decompiler bootstrap takes ~15s, then your request processes.",
             "queued": "Worker queued. Arbiter spawns on next tick (~2s).",
             "spawn_failed": "CRITICAL: Worker failed to start. Check logs/ directory.",
-            "not_ready": "Binary is still being analyzed by idat64. Poll with poll_analysis().",
+            "not_ready": "Binary is still being analyzed by the worker. Poll with poll_analysis().",
         }
         phase_messages = {
-            "bootstrapping_idalib": "Worker is bootstrapping IDA (~10s).",
-            "loading_database": "Worker is loading the .i64 database.",
+            "bootstrapping_idalib": "Worker is bootstrapping the decompiler (~10s).",
+            "loading_database": "Worker is loading the analysis database.",
             "building_index": "Worker is building function index.",
             "idle": "Worker is idle, processing queue now.",
             "ready": "Worker just started, processing queue now.",
@@ -329,7 +328,7 @@ def _fe() -> _Frontend:
 
 
 # ======================================================================
-# TOOLS -- lifecycle management (no IDA needed)
+# TOOLS -- lifecycle management (no worker needed)
 # ======================================================================
 
 
@@ -683,7 +682,7 @@ def decompile(binary_id: str, address_or_name: str, max_lines: int = 500) -> dic
     """Decompile a function by address or name.
 
     Returns cached pseudocode instantly, queues background decompilation,
-    or -- when Hex-Rays returns None (e.g. CFF-obfuscated code) -- falls
+    or -- when the decompiler returns None (e.g. CFF-obfuscated code) -- falls
     back to the CFF analysis pipeline automatically.
 
     Args:
@@ -692,7 +691,7 @@ def decompile(binary_id: str, address_or_name: str, max_lines: int = 500) -> dic
         max_lines: Maximum pseudocode lines to return.
 
     Returns:
-        Decompilation result with pseudocode.  When Hex-Rays fails, the
+        Decompilation result with pseudocode.  When the decompiler fails, the
         response includes ``cff_detection`` and ``cff_deflattened`` keys
         with the recovered analysis instead.
     """
@@ -855,7 +854,7 @@ def binary_survey(binary_id: str, max_hotspots: int = 10) -> dict:
 def call_chain(binary_id: str, target_function: str, depth: int = 5, direction: str = "callers") -> dict:
     """Walk caller or callee chains from the cached function index.
 
-    No IDA work is required when the index is already cached.
+    No worker run is required when the index is already cached.
 
     Args:
         binary_id: Opaque handle from open_binary.
@@ -1082,12 +1081,12 @@ def cross_binary_similarity(binary_id_a: str, binary_id_b: str) -> dict:
 
 
 # ======================================================================
-# TOOLS -- IDA-dependent (cache or pending, worker does the heavy lifting)
+# TOOLS -- worker-dependent (cache or pending, worker does the heavy lifting)
 # ======================================================================
 
 
-def _ida_tool(tool_name: str, binary_id: str, key: str = "", **params: Any) -> dict:
-    """Generic dispatcher for IDA-dependent tools: cache hit or queue."""
+def _worker_tool(tool_name: str, binary_id: str, key: str = "", **params: Any) -> dict:
+    """Generic dispatcher for worker-dependent tools: cache hit or queue."""
     fe = _fe()
     sha = fe._sha(binary_id)
     lc = fe.lifecycle.get(binary_id)
@@ -1117,7 +1116,7 @@ def _ida_tool(tool_name: str, binary_id: str, key: str = "", **params: Any) -> d
 def _server_tool(tool_name: str, binary_id: str, key: str, func) -> dict:
     """Generic dispatcher for server-side tools: cache hit or background thread.
 
-    Mirrors _ida_tool but runs func() in-process instead of queueing to a worker.
+    Mirrors _worker_tool but runs func() in-process instead of queueing to a worker.
     Used for tools that operate on raw PE bytes (CFF, decrypt, capability scan).
     """
     return _fe().server_task(binary_id, tool_name, key, func)
@@ -1134,7 +1133,7 @@ def xrefs_to(binary_id: str, address_or_name: str) -> dict:
     Returns:
         Cross-references with locations, or pending status.
     """
-    return _ida_tool("xrefs_to", binary_id, key=address_or_name, address_or_name=address_or_name)
+    return _worker_tool("xrefs_to", binary_id, key=address_or_name, address_or_name=address_or_name)
 
 
 @mcp.tool()
@@ -1148,7 +1147,7 @@ def xrefs_from(binary_id: str, address_or_name: str) -> dict:
     Returns:
         Outgoing cross-references, or pending status.
     """
-    return _ida_tool("xrefs_from", binary_id, key=address_or_name, address_or_name=address_or_name)
+    return _worker_tool("xrefs_from", binary_id, key=address_or_name, address_or_name=address_or_name)
 
 
 @mcp.tool()
@@ -1161,7 +1160,7 @@ def imports(binary_id: str) -> dict:
     Returns:
         Imported symbols grouped by module, or pending status.
     """
-    return _ida_tool("imports", binary_id)
+    return _worker_tool("imports", binary_id)
 
 
 @mcp.tool()
@@ -1174,7 +1173,7 @@ def exports(binary_id: str) -> dict:
     Returns:
         Exported symbols, or pending status.
     """
-    return _ida_tool("exports", binary_id)
+    return _worker_tool("exports", binary_id)
 
 
 @mcp.tool()
@@ -1187,7 +1186,7 @@ def segments(binary_id: str) -> dict:
     Returns:
         Segment table with names, ranges, and permissions, or pending status.
     """
-    return _ida_tool("segments", binary_id)
+    return _worker_tool("segments", binary_id)
 
 
 @mcp.tool()
@@ -1205,7 +1204,7 @@ def checksec(binary_id: str) -> dict:
     rec = fe._binaries.get(binary_id)
     if rec and "mitigations" in rec:
         return {"binary_id": binary_id, "status": "ready", **rec["mitigations"]}
-    return _ida_tool("checksec", binary_id)
+    return _worker_tool("checksec", binary_id)
 
 
 @mcp.tool()
@@ -1219,7 +1218,7 @@ def stack_frame(binary_id: str, address_or_name: str) -> dict:
     Returns:
         Stack frame sizes and locals layout, or pending status.
     """
-    return _ida_tool("stack_frame", binary_id, key=address_or_name, address_or_name=address_or_name)
+    return _worker_tool("stack_frame", binary_id, key=address_or_name, address_or_name=address_or_name)
 
 
 @mcp.tool()
@@ -1235,7 +1234,7 @@ def call_graph(binary_id: str, address_or_name: str, depth: int = 2, direction: 
     Returns:
         Bounded call graph nodes and edges, or pending status.
     """
-    return _ida_tool(
+    return _worker_tool(
         "call_graph", binary_id, key=address_or_name, address_or_name=address_or_name, depth=depth, direction=direction
     )
 
@@ -1253,7 +1252,7 @@ def batch_decompile(binary_id: str, name_pattern: str = "", limit: int = 20, **k
     Returns:
         Per-function decompilation results, or pending status.
     """
-    return _ida_tool("batch_decompile", binary_id, name_pattern=name_pattern, limit=limit, **kwargs)
+    return _worker_tool("batch_decompile", binary_id, name_pattern=name_pattern, limit=limit, **kwargs)
 
 
 @mcp.tool()
@@ -1412,7 +1411,7 @@ def query_ctree(
 
 @mcp.tool()
 def get_microcode(binary_id: str, address_or_name: str, maturity: str = "current") -> dict:
-    """Return textual Hex-Rays microcode for a function.
+    """Return textual microcode-level IR for a function.
 
     Args:
         binary_id: Opaque handle from open_binary.
@@ -1487,7 +1486,7 @@ def pseudocode_slice_view(
         max_slices: Maximum slices to return.
 
     Returns:
-        Structured unsupported envelope; slicing needs the Hex-Rays CTree.
+        Structured unsupported envelope; slicing needs a typed decompiler AST.
     """
     return unsupported_tool_response("pseudocode_slice_view", _MICROCODE_UNSUPPORTED_REASON)
 
@@ -1555,10 +1554,10 @@ def constrained_reachability(
     sink_address: str,
     timeout_seconds: int = 60,
 ) -> dict:
-    """Prove path reachability using angr seeded with Hex-Rays value-range constraints.
+    """Prove path reachability using angr seeded with decompiler value-range constraints.
 
-    Combines IDA's IR-level value-range analysis with angr symbolic execution.
-    Hex-Rays constraints (e.g., 'rax != 0', 'rbx in [0,3]') prune impossible
+    Combines IR-level value-range analysis with angr symbolic execution.
+    Value-range constraints (e.g., 'rax != 0', 'rbx in [0,3]') prune impossible
     paths early, reducing state explosion. Known library functions are hooked
     with angr summaries.
 
@@ -1596,21 +1595,21 @@ def detect_stack_strings(binary_id: str, address_or_name: str) -> dict:
     Returns:
         Extracted stack-constructed strings with addresses.
     """
-    return _ida_tool("detect_stack_strings", binary_id, key=address_or_name,
+    return _worker_tool("detect_stack_strings", binary_id, key=address_or_name,
                      address_or_name=address_or_name)
 
 
 @mcp.tool()
 def generate_yara_rule(binary_id: str, address_or_name: str) -> dict:
     """Generate a YARA detection rule from function bytes."""
-    return _ida_tool("generate_yara_rule", binary_id, key=address_or_name,
+    return _worker_tool("generate_yara_rule", binary_id, key=address_or_name,
                      address_or_name=address_or_name)
 
 
 @mcp.tool()
 def patch_assemble(binary_id: str, address: str, assembly: str) -> dict:
     """Assemble instructions and patch at address (e.g., \"nop; nop; ret\")."""
-    return _ida_tool("patch_assemble", binary_id, key=address,
+    return _worker_tool("patch_assemble", binary_id, key=address,
                      address=address, assembly=assembly)
 
 
@@ -1627,7 +1626,7 @@ def capa_scan(binary_id: str) -> dict:
     Returns:
         Matched capabilities with ATT&CK mapping and triggering functions.
     """
-    return _ida_tool("capa_scan", binary_id)
+    return _worker_tool("capa_scan", binary_id)
 
 
 @mcp.tool()
@@ -1643,7 +1642,7 @@ def resolve_api_hashes(binary_id: str) -> dict:
     Returns:
         Resolved API names with hash algorithm identified.
     """
-    return _ida_tool("resolve_api_hashes", binary_id)
+    return _worker_tool("resolve_api_hashes", binary_id)
 
 
 @mcp.tool()
@@ -1658,13 +1657,13 @@ def detect_library_functions(binary_id: str) -> dict:
     Returns:
         Libraries detected with function counts and names.
     """
-    return _ida_tool("detect_library_functions", binary_id)
+    return _worker_tool("detect_library_functions", binary_id)
 
 
 @mcp.tool()
 def recover_class_hierarchy(binary_id: str) -> dict:
     """Recover C++ class hierarchy from vtable cross-reference analysis."""
-    return _ida_tool("recover_class_hierarchy", binary_id)
+    return _worker_tool("recover_class_hierarchy", binary_id)
 
 
 @mcp.tool()
@@ -1734,7 +1733,7 @@ def detect_crypto_primitives(binary_id: str) -> dict:
     Returns:
         List of detected primitives with addresses and confidence.
     """
-    return _ida_tool("detect_crypto_primitives", binary_id)
+    return _worker_tool("detect_crypto_primitives", binary_id)
 
 
 @mcp.tool()
@@ -1810,7 +1809,7 @@ def classify_behavior(binary_id: str) -> dict:
     Returns:
         Behavior classification grouped by category, or pending status.
     """
-    return _ida_tool("classify_behavior", binary_id)
+    return _worker_tool("classify_behavior", binary_id)
 
 
 @mcp.tool()
@@ -1823,7 +1822,7 @@ def detect_anti_analysis(binary_id: str) -> dict:
     Returns:
         Detected anti-analysis techniques with locations, or pending status.
     """
-    return _ida_tool("detect_anti_analysis", binary_id)
+    return _worker_tool("detect_anti_analysis", binary_id)
 
 
 @mcp.tool()
@@ -1837,7 +1836,7 @@ def entropy_analysis(binary_id: str) -> dict:
         Per-section entropy scores indicating packing or encryption,
         or pending status.
     """
-    return _ida_tool("entropy_analysis", binary_id)
+    return _worker_tool("entropy_analysis", binary_id)
 
 
 @mcp.tool()
@@ -1854,7 +1853,7 @@ def classify_strings(binary_id: str, limit: int = 200) -> dict:
     Returns:
         String references grouped by classification, or pending status.
     """
-    return _ida_tool("classify_strings", binary_id, limit=limit)
+    return _worker_tool("classify_strings", binary_id, limit=limit)
 
 
 @mcp.tool()
@@ -1892,7 +1891,7 @@ def path_feasibility(
         or pending status.
     """
     key = f"{source_address}_{sink_address}"
-    return _ida_tool(
+    return _worker_tool(
         "path_feasibility",
         binary_id,
         key=key,
@@ -1926,7 +1925,7 @@ def find_paths(
         Discovered execution paths, or pending status.
     """
     key = f"{from_address}_{to_address}"
-    return _ida_tool(
+    return _worker_tool(
         "find_paths",
         binary_id,
         key=key,
@@ -2135,7 +2134,7 @@ def miasm_disassemble(
 ) -> dict[str, Any]:
     """Disassemble bytes using miasm's multi-arch engine.
 
-    Independent of Hex-Rays. Supports x86_32, x86_64, ARM, AArch64.
+    Independent of the decompiler. Supports x86_32, x86_64, ARM, AArch64.
     Runs server-side -- no worker needed, instant result.
 
     Args:
@@ -2338,7 +2337,7 @@ def patch_cff(
     binary_id: str,
     address_or_name: str,
 ) -> dict[str, Any]:
-    """Patch a CFF-obfuscated function to make it decompilable by Hex-Rays.
+    """Patch a CFF-obfuscated function to make it decompilable by the decompiler.
 
     Runs disassemble + deflat, computes byte patches that replace dispatcher
     jumps with direct handler-to-handler jumps, queues all patches as mutations.
@@ -2707,7 +2706,7 @@ def verify_capabilities(
 # TOOLS \u2014 PE reader (synchronous, no worker required)
 #
 # These three tools read the binary file directly off disk via
-# pe_reader.PEReader. No IDA round-trip, no cache poll, no pending
+# pe_reader.PEReader. No worker round-trip, no cache poll, no pending
 # status. They give the agent the "enumerate strings" and "read memory"
 # surface that was missing from the existing catalog -- without those
 # the agent cannot find URL constants like branded-RAT C2 URLs unless
@@ -2943,7 +2942,7 @@ def _warmup_frontend() -> None:
 def main() -> None:
     """Entry point for stdio MCP server."""
     _warmup_frontend()
-    transport = os.environ.get("IDA_HEADLESS_MCP_TRANSPORT", "stdio")
+    transport = os.environ.get("REVERSER_BELT_MCP_TRANSPORT", "stdio")
     mcp.run(transport=transport)
 
 

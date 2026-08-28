@@ -15,7 +15,7 @@ from .session_analysis import AnalysisMixin
 from .session_detection import DetectionMixin
 from .unsupported import unsupported_tool_response
 
-__all__ = ["BinaryRecord", "IDABinarySessionManager"]
+__all__ = ["BinaryRecord", "BinarySessionManager"]
 
 
 @dataclass(slots=True)
@@ -50,13 +50,14 @@ class _CacheEntry:
     truncated: bool
 
 
-class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
-    """Logical multi-binary manager over a single-threaded idalib backend.
+class BinarySessionManager(AnalysisMixin, DetectionMixin):
+    """Logical multi-binary manager over the per-binary worker backend.
 
-    IDA 9.0 idalib can have only one database open in the current process at a
-    time. We emulate multi-binary sessions by keeping a registry of known
-    binaries and reopening the requested binary on demand. The current active
-    binary remains hot until another binary is requested.
+    Each binary is analysed by a dedicated worker subprocess that decompiles it
+    with kuna and writes the results to the shared filesystem cache. We emulate
+    multi-binary sessions by keeping a registry of known binaries and reading
+    the requested binary's cache on demand. The current active binary remains
+    hot until another binary is requested.
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -65,7 +66,7 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
         self._active_binary_id: str | None = None
         self._indices: dict[str, FunctionIndex] = {}
         self._manifest_path = self.settings.cache_dir / "manifest.json"
-        self._lifecycle = LifecycleManager(settings.cache_dir, settings.ida_dir)
+        self._lifecycle = LifecycleManager(settings.cache_dir)
         # Recover any binaries from prior sessions instantly
         for lc in self._lifecycle.recover_all():
             if lc.binary_id not in self._records:
@@ -74,10 +75,11 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
     def open_binary(self, path: str) -> BinaryRecord:
         """Register a binary for analysis. Returns INSTANTLY (<100ms).
 
-        The actual IDA analysis runs in background via idat64 -B.
-        Tools that need IDA (decompile, search_pattern) will block on
-        first call until the .i64 is ready (0.65s warm, 25-60s cold).
-        Tools that don't need IDA (checksec, entropy) work immediately.
+        The actual decompilation runs in a background worker subprocess.
+        Tools that need the worker cache (decompile, list_functions) return
+        {"status": "pending"} until the cache is ready (warm reads are instant,
+        cold analysis takes 25-60s). Tools that read the PE directly (checksec,
+        entropy) work immediately.
         """
         target = Path(path).resolve()
         if not target.is_file():
@@ -187,9 +189,9 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
             Current lifecycle state. One of:
 
             * ``REGISTERED`` -- binary known, background analysis not yet started
-            * ``ANALYZING`` -- idat64 -B running in background (wait)
-            * ``READY`` -- .i64 exists, IDA can open in <1s
-            * ``ACTIVE`` -- idalib has database loaded
+            * ``ANALYZING`` -- worker running in background (wait)
+            * ``READY`` -- cache exists, tools respond in <1s
+            * ``ACTIVE`` -- worker has the binary loaded
             * ``INDEXED`` -- function index built, all tools available
         """
         lc = self._lifecycle.get(binary_id)
@@ -242,7 +244,7 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
     def decompile(self, binary_id: str, address_or_name: str, max_lines: int = 500) -> dict[str, Any]:
         """Decompile a function. Returns cached result or queues for background decompilation.
 
-        NEVER blocks on Hex-Rays. If the result isn't cached, it queues the
+        NEVER blocks on the decompiler. If the result isn't cached, it queues the
         request to the background decompile worker and returns status=pending.
         The consumer retries until the result appears in cache.
         """
@@ -325,7 +327,7 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
     def xrefs_to(self, binary_id: str, address_or_name: str) -> dict[str, Any]:
         """Return cross-references to the given address or symbol.
 
-        Instruction- and data-level cross-references come from the IDA
+        Instruction- and data-level cross-references come from a
         cross-reference database, which the kuna backend does not expose;
         function-level caller relationships are available via call_chain and
         call_graph instead.
@@ -333,7 +335,7 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
         self._require(binary_id)
         return unsupported_tool_response(
             "xrefs_to",
-            "Requires IDA cross-reference database; not available with kuna "
+            "Requires a cross-reference database; not available with kuna "
             "backend. Use call_chain or call_graph for caller relationships.",
         )
 
@@ -341,7 +343,7 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
     def xrefs_from(self, binary_id: str, address_or_name: str) -> dict[str, Any]:
         """Return outgoing cross-references from a function.
 
-        Instruction- and data-level cross-references come from the IDA
+        Instruction- and data-level cross-references come from a
         cross-reference database, which the kuna backend does not expose;
         function-level callee relationships are available via call_chain and
         call_graph instead.
@@ -349,7 +351,7 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
         self._require(binary_id)
         return unsupported_tool_response(
             "xrefs_from",
-            "Requires IDA cross-reference database; not available with kuna "
+            "Requires a cross-reference database; not available with kuna "
             "backend. Use call_chain or call_graph for callee relationships.",
         )
 
@@ -413,14 +415,14 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
     def stack_frame(self, binary_id: str, address_or_name: str) -> dict[str, Any]:
         """Return stack frame sizing and locals layout for a function.
 
-        Stack frame layout is derived from the IDA stack-variable analysis,
+        Stack frame layout is derived from stack-variable analysis,
         which the kuna backend does not expose, so this tool reports an
         unsupported status.
         """
         self._require(binary_id)
         return unsupported_tool_response(
             "stack_frame",
-            "Requires IDA stack frame layout analysis; not available with "
+            "Requires stack-frame layout analysis; not available with "
             "kuna backend",
         )
 
@@ -562,14 +564,14 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
     def patch_assemble(self, binary_id: str, address: str, assembly: str) -> dict:
         """Assemble instructions and patch at address.
 
-        Assembling instruction text to machine code depends on the IDA
+        Assembling instruction text to machine code depends on an
         assembler, which the kuna backend does not expose, so this tool
         reports an unsupported status.
         """
         self._require(binary_id)
         return unsupported_tool_response(
             "patch_assemble",
-            "Requires IDA assembler; not available with kuna backend",
+            "Requires an assembler; not available with kuna backend",
         )
 
     @requires(BinaryState.INDEXED)

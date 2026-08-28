@@ -409,7 +409,7 @@ def diff_indexes(
     old_json: list[dict[str, Any]],
     new_json: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Diff two function indexes from raw JSON (server-side, no IDA)."""
+    """Diff two function indexes from raw JSON (server-side, no worker)."""
     def _to_entry(r: dict) -> FunctionIndexEntry:
         return FunctionIndexEntry(
             address=int(r.get('address', '0x0'), 16),

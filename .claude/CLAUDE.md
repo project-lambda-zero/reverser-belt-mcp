@@ -8,7 +8,7 @@ Non-blocking binary analysis MCP server. 84 tools. Python 3.11+, kuna (Rust port
 src/reverser_belt_mcp/
   # Server + cache surface
   server.py            # MCP server (84 tools, pure cache reader, NEVER invokes the decompiler in-process)
-  http_api.py          # HTTP transport (port 18821, IDA_HEADLESS_HTTP_HOST/PORT); legacy FastMCP SSE on 18820
+  http_api.py          # HTTP transport (port 18821, REVERSER_BELT_HTTP_HOST/PORT); legacy FastMCP SSE on 18820
   cache_reader.py      # Read-only filesystem cache interface
   cache_generator.py   # Cache path + envelope helpers used by workers
   lifecycle.py         # Binary state machine + arbiter supervisor
@@ -67,7 +67,7 @@ src/reverser_belt_mcp/
   mutations.py         # Write queue, generation counter, atomic writes
 
   # Cross-cutting
-  config.py            # Settings from env vars (IDA_HEADLESS_MCP_* names are the live launch contract)
+  config.py            # Settings from env vars (REVERSER_BELT_MCP_* names are the live launch contract)
   guards.py            # @requires decorator for state checks
 
 data/
@@ -120,13 +120,13 @@ python -m ruff check src/ --select E,F,W             # lint
 
 # Run MCP server
 python -m reverser_belt_mcp.server                   # stdio transport (default)
-IDA_HEADLESS_MCP_TRANSPORT=http \
+REVERSER_BELT_MCP_TRANSPORT=http \
   python -m reverser_belt_mcp.server                 # HTTP on 127.0.0.1:18821
 ```
 
 `GET /health` returns `{"status": "ok", "tools": 84}`. `GET /tools` lists all 84.
 
-The env-var names `IDA_HEADLESS_MCP_*` and `IDA_HEADLESS_HTTP_*` are the live launch contract with downstream integrations; the `IDA_` prefix is legacy but load-bearing and must not be renamed.
+The env-var names `REVERSER_BELT_MCP_*` and `REVERSER_BELT_HTTP_*` are the live launch contract with downstream integrations; the `IDA_` prefix is legacy but load-bearing and must not be renamed.
 
 ## Non-Negotiable Rules
 
@@ -194,7 +194,7 @@ Before yielding any change:
 - [ ] `python -m py_compile src/reverser_belt_mcp/*.py` -- no syntax errors
 - [ ] `python -m ruff check src/reverser_belt_mcp/ --select E,F,W` -- clean
 - [ ] No new `except Exception: pass` introduced
-- [ ] No new hardcoded paths (kuna via `KUNA_BIN` or PATH; cache via `IDA_HEADLESS_MCP_CACHE_DIR`)
+- [ ] No new hardcoded paths (kuna via `KUNA_BIN` or PATH; cache via `REVERSER_BELT_MCP_CACHE_DIR`)
 - [ ] No new functions with 7+ parameters
 - [ ] New public functions have Google-style docstrings
 - [ ] `GET /health` still reports `{"status": "ok", "tools": 84}` if the tool surface was touched
