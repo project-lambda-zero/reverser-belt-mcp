@@ -306,10 +306,11 @@ def compute_patches(
                 patch_bytes = jz_bytes + jmp_bytes + _nop(max(0, remaining))
             if len(patch_bytes) != total_size:
                 continue  # skip if sizes don't match
+            branch_type = "JNZ" if cmov["is_nz"] else "JZ"
             patches.append({
                 "address": f"0x{patch_start:x}",
                 "hex_bytes": patch_bytes.hex(),
-                "description": f"CMOV 0x{addr:x}: {'JNZ' if cmov['is_nz'] else 'JZ'} 0x{target_taken:x} / JMP 0x{target_default:x}",
+                "description": f"CMOV 0x{addr:x}: {branch_type} 0x{target_taken:x} / JMP 0x{target_default:x}",
             })
 
     # NOP the dispatcher back-edge to break the loop

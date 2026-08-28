@@ -11,12 +11,14 @@ for verification when algebraic simplification is insufficient.
 from __future__ import annotations
 
 import json
-import operator
 from pathlib import Path
 from typing import Any
 
 from miasm.expression.expression import (
-    Expr, ExprId, ExprInt, ExprOp, ExprCompose, ExprSlice,
+    Expr,
+    ExprId,
+    ExprInt,
+    ExprOp,
 )
 from miasm.expression.simplifications import expr_simp
 

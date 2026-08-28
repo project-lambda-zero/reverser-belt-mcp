@@ -10,11 +10,16 @@ Does NOT use z3 -- uses direct integer arithmetic with bitmask truncation.
 """
 from __future__ import annotations
 
-from typing import Any
-
 from miasm.expression.expression import (
-    Expr, ExprId, ExprInt, ExprOp, ExprMem, ExprLoc,
-    ExprCompose, ExprSlice, ExprCond,
+    Expr,
+    ExprCompose,
+    ExprCond,
+    ExprId,
+    ExprInt,
+    ExprLoc,
+    ExprMem,
+    ExprOp,
+    ExprSlice,
 )
 
 __all__ = ["ConcreteEvaluator", "evaluate_expression"]

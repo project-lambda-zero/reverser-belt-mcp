@@ -348,11 +348,11 @@ class BitManipOpaquePredicate(OpaquePattern):
         bit_ops = 0
         has_cmp_small = False
         for insn in _instructions(block):
-            mn = _mnemonic(insn)
+            mn = _mn(insn)
             if mn in ('SHL', 'SHR', 'SAR', 'ROL', 'ROR', 'AND', 'OR', 'XOR'):
                 bit_ops += 1
             elif mn in ('CMP', 'TEST'):
-                imm = _last_immediate(_operands(insn))
+                imm = _last_immediate(_ops(insn))
                 if imm is not None and imm <= 32:
                     has_cmp_small = True
         if bit_ops >= 2 and has_cmp_small:
@@ -367,8 +367,8 @@ class BitManipOpaquePredicate(OpaquePattern):
         ops = []
         cmp_val = None
         for insn in _instructions(block):
-            mn = _mnemonic(insn)
-            op = _operands(insn)
+            mn = _mn(insn)
+            op = _ops(insn)
             if mn in ('SHL', 'SHR', 'AND', 'OR', 'XOR', 'ADD', 'SUB'):
                 imm = _last_immediate(op)
                 if imm is not None:

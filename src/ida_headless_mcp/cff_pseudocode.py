@@ -57,7 +57,7 @@ def emit_pseudocode(
     lines.append(f"// Deflattened: {deflat.get('real_count', '?')} handlers "
                  f"from {deflat.get('block_count', '?')} obfuscated blocks"
                  + (f" [{sig}]" if sig else ""))
-    lines.append(f"")
+    lines.append("")
     lines.append(f"void __fastcall {func_name}(void *ctx)")
     lines.append("{")
 
@@ -218,7 +218,6 @@ def _emit_handler_block(state, ctx, lines):
     # Transition annotation
     resolved = []
     for n in ns:
-        r = _resolve({val: state}, n, ctx.exit_state)  # minimal resolve
         if n == ctx.exit_state:
             resolved.append("error_exit")
         else:

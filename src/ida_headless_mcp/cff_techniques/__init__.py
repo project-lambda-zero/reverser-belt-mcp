@@ -23,8 +23,8 @@ from ._types import (
     DeflattedState,
     DispatcherPattern,
     OpaquePredicatePattern,
-    StateVarInfo,
     StateVariableDetector,
+    StateVarInfo,
 )
 
 __all__ = [

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import re
 import statistics
-import struct
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +73,7 @@ def _extract_block_info(block: Any, loc_db: Any, cfg: Any, ptr_bits: int,
                         iat_map: dict[int, str] | None = None) -> Any:
     """Convert miasm AsmBlock to BlockInfo. Resolves IAT calls when iat_map given."""
     from miasm.expression.expression import ExprId, ExprInt, ExprLoc, ExprMem
+
     from .cff_techniques import BlockInfo
 
     address = loc_db.get_location_offset(block.loc_key) or 0

@@ -1,7 +1,6 @@
 """Generic encrypted string recovery - cipher-agnostic, CFG-aware, CFF-tolerant."""
 from __future__ import annotations
 
-import re
 import struct
 from pathlib import Path
 from typing import Any
@@ -305,7 +304,6 @@ def decrypt_all_strings(
                 key_bytes = dict(prologue_keys)
         if ct_va is None and cfg_available:
             try:
-                from .deobfuscation.cff_resolver import resolve_opaque_block
                 call_blk = None
                 for b in func_blocks:
                     for insn in b.instructions:
@@ -321,8 +319,9 @@ def decrypt_all_strings(
                         if pb:
                             pred_insns.extend(pb.instructions)
                     all_insns = pred_insns + list(call_blk.instructions)
-                    from .deobfuscation.emulator import ConcreteEvaluator
                     import re as _re
+
+                    from .deobfuscation.emulator import ConcreteEvaluator
                     ev = ConcreteEvaluator()
                     for insn in all_insns:
                         mn = (insn.get('mnemonic', '') or '').upper()

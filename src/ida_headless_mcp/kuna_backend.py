@@ -38,6 +38,8 @@ def find_kuna_binary() -> Path:
 
     repo_root = Path(__file__).resolve().parent.parent.parent
     candidates = [
+        repo_root.parent / "kuna" / "decompiler" / "target" / "release" / "kuna.exe",
+        repo_root.parent / "kuna" / "decompiler" / "target" / "release" / "kuna",
         repo_root.parent / "kuna" / "target" / "release" / "kuna.exe",
         repo_root.parent / "kuna" / "target" / "release" / "kuna",
     ]

@@ -10,8 +10,6 @@ Uses the ConcreteEvaluator from deobfuscation.emulator.
 """
 from __future__ import annotations
 
-import struct
-from pathlib import Path
 from typing import Any
 
 __all__ = ["resolve_state_transitions", "resolve_opaque_block"]
@@ -48,8 +46,9 @@ def resolve_opaque_block(
     Returns:
         List of resolved next-state values (> 0xFFFF).
     """
-    from .emulator import ConcreteEvaluator
     import re
+
+    from .emulator import ConcreteEvaluator
 
     ev = ConcreteEvaluator(ptr_size)
 
