@@ -7,13 +7,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ._resolve import _resolve_address
 from .config import Settings
-from .function_index import FunctionIndex, build_function_index
+from .function_index import FunctionIndex
 from .guards import requires
 from .lifecycle import BinaryState, LifecycleManager
 from .session_analysis import AnalysisMixin
 from .session_detection import DetectionMixin
+from .unsupported import unsupported_tool_response
 
 __all__ = ["BinaryRecord", "IDABinarySessionManager"]
 
@@ -127,11 +127,12 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
         )
 
     def close_binary(self, binary_id: str, save: bool = False) -> dict[str, Any]:
-        """Remove a binary from the registry and close its IDA database if active."""
+        """Remove a binary from the registry.
+
+        The kuna backend holds no persistent in-process database, so closing a
+        binary is purely a registry and cache-index eviction.
+        """
         if self._active_binary_id == binary_id:
-            # Always save the .i64 so warm reopens work (0.5s vs 17s).
-            # The `save` param controls whether user annotations persist.
-            self._ida.close_database(True)
             self._active_binary_id = None
         del self._records[binary_id]
         self._indices.pop(binary_id, None)
@@ -264,7 +265,13 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
         }
 
     def _decompile_sync(self, binary_id: str, address_or_name: str, max_lines: int = 500) -> dict[str, Any]:
-        """Synchronous decompile -- used internally by tools that run in-process (search_pattern etc)."""
+        """Return a decompiled function from cache, falling back to a one-shot kuna call.
+
+        Used internally by tools that need pseudocode in-process (batch_decompile).
+        The kuna decompiler runs as a stateless subprocess, so a cache miss is
+        resolved by invoking kuna directly on the binary rather than opening a
+        persistent database.
+        """
         rec = self._require(binary_id)
         cache_file = self._cache_file(rec.sha256, address_or_name)
         if cache_file.exists():
@@ -272,21 +279,20 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
             cached["cache_hit"] = True
             return cached
 
-        self._activate(binary_id)
-        import ida_funcs
-        import ida_hexrays
-        import ida_name
+        from .kuna_backend import KunaCLI
 
-        if not ida_hexrays.init_hexrays_plugin():
-            raise RuntimeError("Hex-Rays decompiler not available")
+        name = address_or_name
+        size_bytes = 0
+        index = self._indices.get(binary_id)
+        if index is not None:
+            key = address_or_name.strip().lower()
+            for entry in index.entries:
+                if entry.name.lower() == key or f"0x{entry.address:x}" == key:
+                    name = entry.name
+                    size_bytes = entry.size_bytes
+                    break
 
-        ea = _resolve_address(address_or_name)
-        func = ida_funcs.get_func(ea)
-        if func is None:
-            raise ValueError(f"No function at {address_or_name!r}")
-
-        cfunc = ida_hexrays.decompile(func.start_ea)
-        pseudocode = str(cfunc)
+        pseudocode = KunaCLI().decompile_function(str(rec.path), address_or_name)
         lines = pseudocode.splitlines()
         truncated = len(lines) > max_lines
         if truncated:
@@ -294,9 +300,9 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
 
         result = {
             "binary_id": binary_id,
-            "address": f"0x{func.start_ea:x}",
-            "name": ida_name.get_ea_name(func.start_ea),
-            "size_bytes": func.size(),
+            "address": address_or_name,
+            "name": name,
+            "size_bytes": size_bytes,
             "pseudocode": "\n".join(lines),
             "line_count": len(lines),
             "truncated": truncated,
@@ -315,56 +321,37 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
         with queue_path.open("a", encoding="utf-8") as fh:
             fh.write(entry + "\n")
 
-    @requires(BinaryState.ACTIVE)
+    @requires(None)
     def xrefs_to(self, binary_id: str, address_or_name: str) -> dict[str, Any]:
-        """Return cross-references to the given address or symbol."""
-        import ida_funcs
-        import idautils
+        """Return cross-references to the given address or symbol.
 
-        ea = _resolve_address(address_or_name)
-        refs: list[dict[str, Any]] = []
-        for xref in idautils.XrefsTo(ea):
-            func = ida_funcs.get_func(xref.frm)
-            refs.append(
-                {
-                    "from_address": f"0x{xref.frm:x}",
-                    "from_function": ida_funcs.get_func_name(func.start_ea) if func else None,
-                    "type": _xref_type_name(xref.type),
-                }
-            )
-        return {"binary_id": binary_id, "address": f"0x{ea:x}", "total": len(refs), "xrefs": refs}
+        Instruction- and data-level cross-references come from the IDA
+        cross-reference database, which the kuna backend does not expose;
+        function-level caller relationships are available via call_chain and
+        call_graph instead.
+        """
+        self._require(binary_id)
+        return unsupported_tool_response(
+            "xrefs_to",
+            "Requires IDA cross-reference database; not available with kuna "
+            "backend. Use call_chain or call_graph for caller relationships.",
+        )
 
-    @requires(BinaryState.ACTIVE)
+    @requires(None)
     def xrefs_from(self, binary_id: str, address_or_name: str) -> dict[str, Any]:
-        """Return outgoing cross-references from a function."""
-        import ida_funcs
-        import idautils
+        """Return outgoing cross-references from a function.
 
-        ea = _resolve_address(address_or_name)
-        func = ida_funcs.get_func(ea)
-        if func is None:
-            raise ValueError(f"No function at {address_or_name!r}")
-        refs: list[dict[str, Any]] = []
-        seen: set[int] = set()
-        for head in idautils.FuncItems(func.start_ea):
-            for xref in idautils.XrefsFrom(head, 0):
-                if xref.to in seen:
-                    continue
-                seen.add(xref.to)
-                callee = ida_funcs.get_func(xref.to)
-                refs.append(
-                    {
-                        "to_address": f"0x{xref.to:x}",
-                        "to_function": ida_funcs.get_func_name(callee.start_ea) if callee else None,
-                        "type": _xref_type_name(xref.type),
-                    }
-                )
-        return {
-            "binary_id": binary_id,
-            "address": f"0x{func.start_ea:x}",
-            "name": ida_funcs.get_func_name(func.start_ea),
-            "xrefs": refs,
-        }
+        Instruction- and data-level cross-references come from the IDA
+        cross-reference database, which the kuna backend does not expose;
+        function-level callee relationships are available via call_chain and
+        call_graph instead.
+        """
+        self._require(binary_id)
+        return unsupported_tool_response(
+            "xrefs_from",
+            "Requires IDA cross-reference database; not available with kuna "
+            "backend. Use call_chain or call_graph for callee relationships.",
+        )
 
     @requires(None)
     def imports(self, binary_id: str) -> dict[str, Any]:
@@ -422,28 +409,22 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
         rec = self._require(binary_id)
         return {"binary_id": binary_id, **rec.mitigations}
 
-    @requires(BinaryState.ACTIVE)
+    @requires(None)
     def stack_frame(self, binary_id: str, address_or_name: str) -> dict[str, Any]:
-        """Return stack frame sizing and locals layout for a function."""
-        import ida_funcs
-        import idc
+        """Return stack frame sizing and locals layout for a function.
 
-        ea = _resolve_address(address_or_name)
-        func = ida_funcs.get_func(ea)
-        if func is None:
-            raise ValueError(f"No function at {address_or_name!r}")
-        start_ea = func.start_ea
-        return {
-            "binary_id": binary_id,
-            "address": f"0x{start_ea:x}",
-            "name": ida_funcs.get_func_name(start_ea),
-            "frame_size": idc.get_frame_size(start_ea),
-            "lvars_size": idc.get_frame_lvar_size(start_ea),
-            "regs_size": idc.get_frame_regs_size(start_ea),
-            "args_size": idc.get_frame_args_size(start_ea),
-        }
+        Stack frame layout is derived from the IDA stack-variable analysis,
+        which the kuna backend does not expose, so this tool reports an
+        unsupported status.
+        """
+        self._require(binary_id)
+        return unsupported_tool_response(
+            "stack_frame",
+            "Requires IDA stack frame layout analysis; not available with "
+            "kuna backend",
+        )
 
-    @requires(BinaryState.ACTIVE)
+    @requires(BinaryState.INDEXED)
     def call_graph(
         self,
         binary_id: str,
@@ -451,88 +432,78 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
         depth: int = 2,
         direction: str = "both",
     ) -> dict[str, Any]:
-        """Build a bounded call graph rooted at a function."""
-        import ida_funcs
-        import idautils
+        """Build a bounded call graph rooted at a function using the cached index.
 
-        ea = _resolve_address(address_or_name)
-        root_func = ida_funcs.get_func(ea)
-        if root_func is None:
+        Edges come from the function index caller/callee relationships built by
+        the kuna backend, so no decompiler database is opened.
+        """
+        index = self._indices[binary_id]
+        by_key: dict[str, Any] = {}
+        for entry in index.entries:
+            by_key[entry.name.lower()] = entry
+            by_key[f"0x{entry.address:x}"] = entry
+
+        key = address_or_name.strip().lower()
+        root = by_key.get(key)
+        if root is None:
+            for name, entry in by_key.items():
+                if key in name:
+                    root = entry
+                    break
+        if root is None:
             raise ValueError(f"No function at {address_or_name!r}")
 
-        nodes: dict[int, dict[str, Any]] = {}
+        nodes: dict[str, dict[str, Any]] = {}
         edges: list[dict[str, Any]] = []
+        seen_edges: set[tuple[str, str, str]] = set()
 
-        def add_node(func_ea: int) -> None:
+        def add_node(entry: Any) -> None:
             """Add a function node to the graph dict if not already present."""
-            if func_ea in nodes:
-                return
-            f = ida_funcs.get_func(func_ea)
-            if f is None:
-                return
-            nodes[func_ea] = {
-                "address": f"0x{f.start_ea:x}",
-                "name": ida_funcs.get_func_name(f.start_ea),
-                "size_bytes": f.size(),
-            }
+            addr = f"0x{entry.address:x}"
+            if addr not in nodes:
+                nodes[addr] = {
+                    "address": addr,
+                    "name": entry.name,
+                    "size_bytes": entry.size_bytes,
+                }
 
-        def walk_callees(func_ea: int, current_depth: int) -> None:
-            """Recursively collect callee edges up to depth limit."""
-            add_node(func_ea)
+        def add_edge(frm: str, to: str, edge_direction: str) -> None:
+            """Add a deduplicated directed edge."""
+            edge_key = (frm, to, edge_direction)
+            if edge_key in seen_edges:
+                return
+            seen_edges.add(edge_key)
+            edges.append({"from": frm, "to": to, "direction": edge_direction})
+
+        def walk(entry: Any, current_depth: int, which: str) -> None:
+            """Recursively collect caller or callee edges up to the depth limit."""
+            add_node(entry)
             if current_depth >= depth:
                 return
-            f = ida_funcs.get_func(func_ea)
-            if f is None:
-                return
-            for head in idautils.FuncItems(f.start_ea):
-                for callee_ea in idautils.CodeRefsFrom(head, 0):
-                    callee = ida_funcs.get_func(callee_ea)
-                    if callee and callee.start_ea != f.start_ea:
-                        add_node(callee.start_ea)
-                        edges.append({
-                            "from": f"0x{f.start_ea:x}",
-                            "to": f"0x{callee.start_ea:x}",
-                            "direction": "callee",
-                        })
-                        walk_callees(callee.start_ea, current_depth + 1)
-
-        def walk_callers(func_ea: int, current_depth: int) -> None:
-            """Recursively collect caller edges up to depth limit."""
-            add_node(func_ea)
-            if current_depth >= depth:
-                return
-            for caller_ref in idautils.CodeRefsTo(func_ea, 0):
-                caller = ida_funcs.get_func(caller_ref)
-                if caller and caller.start_ea != func_ea:
-                    add_node(caller.start_ea)
-                    edges.append({
-                        "from": f"0x{caller.start_ea:x}",
-                        "to": f"0x{func_ea:x}",
-                        "direction": "caller",
-                    })
-                    walk_callers(caller.start_ea, current_depth + 1)
+            neighbors = entry.callees if which == "callee" else entry.callers
+            for neighbor in neighbors:
+                nb_entry = by_key.get(neighbor.lower())
+                if nb_entry is None or nb_entry.address == entry.address:
+                    continue
+                add_node(nb_entry)
+                if which == "callee":
+                    add_edge(f"0x{entry.address:x}", f"0x{nb_entry.address:x}", "callee")
+                else:
+                    add_edge(f"0x{nb_entry.address:x}", f"0x{entry.address:x}", "caller")
+                walk(nb_entry, current_depth + 1, which)
 
         if direction in ("callees", "both"):
-            walk_callees(root_func.start_ea, 0)
+            walk(root, 0, "callee")
         if direction in ("callers", "both"):
-            walk_callers(root_func.start_ea, 0)
-
-        dedup_edges = []
-        seen_edges: set[tuple[str, str, str]] = set()
-        for edge in edges:
-            key = (edge["from"], edge["to"], edge["direction"])
-            if key in seen_edges:
-                continue
-            seen_edges.add(key)
-            dedup_edges.append(edge)
+            walk(root, 0, "caller")
 
         return {
             "binary_id": binary_id,
-            "root": f"0x{root_func.start_ea:x}",
+            "root": f"0x{root.address:x}",
             "direction": direction,
             "depth": depth,
             "nodes": list(nodes.values()),
-            "edges": dedup_edges,
+            "edges": edges,
         }
 
     @requires(BinaryState.INDEXED)
@@ -587,30 +558,19 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
         return payload
 
 
-    @requires(BinaryState.ACTIVE)
+    @requires(None)
     def patch_assemble(self, binary_id: str, address: str, assembly: str) -> dict:
-        """Assemble instructions and patch at address."""
-        import ida_bytes
-        import ida_idp
+        """Assemble instructions and patch at address.
 
-        ea = int(address.strip(), 16)
-        instructions = [i.strip() for i in assembly.split(";") if i.strip()]
-        patched = []
-        current_ea = ea
-        for insn_text in instructions:
-            ok, code_bytes = ida_idp.assemble(current_ea, 0, current_ea, True, insn_text)
-            if not ok or not code_bytes:
-                return {"binary_id": binary_id, "error": f"Failed: {insn_text}", "patched": patched}
-            ida_bytes.patch_bytes(current_ea, bytes(code_bytes))
-            patched.append({
-                "address": f"0x{current_ea:x}", "instruction": insn_text,
-                "bytes": code_bytes.hex(), "size": len(code_bytes),
-            })
-            current_ea += len(code_bytes)
-        return {
-            "binary_id": binary_id, "address": address,
-            "instructions_patched": len(patched), "patches": patched,
-        }
+        Assembling instruction text to machine code depends on the IDA
+        assembler, which the kuna backend does not expose, so this tool
+        reports an unsupported status.
+        """
+        self._require(binary_id)
+        return unsupported_tool_response(
+            "patch_assemble",
+            "Requires IDA assembler; not available with kuna backend",
+        )
 
     @requires(BinaryState.INDEXED)
     def call_chain(
@@ -698,90 +658,52 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
             raise KeyError(f"Unknown binary_id: {binary_id}") from exc
 
     def _activate(self, binary_id: str) -> None:
-        """Ensure binary is the active IDA database. Uses lifecycle state machine."""
+        """Load the binary's cached function index and mark the record active.
+
+        The kuna backend has no persistent in-process database. "Activation"
+        loads the on-disk index built by the cache generator and marks the
+        record active; no decompiler process is spawned.
+        """
         rec = self._require(binary_id)
         lc = self._lifecycle.get(binary_id)
         if lc is None:
             raise KeyError(f"No lifecycle for binary_id: {binary_id}")
 
-        # Already active in idalib?
+        # Already active?
         if self._active_binary_id == binary_id and rec.analysis_ready:
             return
 
-        # Check if .i64 is ready
         self._lifecycle._reconcile(lc)
         if lc.state < BinaryState.READY:
             raise RuntimeError(
                 f"Binary {binary_id} is still in state {lc.state.name}. "
                 f"Use poll_analysis to check progress. "
-                f"Background idat64 is creating the .i64 database."
+                f"The cache generator is still building the index."
             )
 
-        # Close whatever is currently open in idalib
-        try:
-            self._ida.close_database(True)
-        except (RuntimeError, OSError):
-            # No database is currently open, or idalib refused the close; the
-            # subsequent open_database call will surface any real failure.
-            pass
         if self._active_binary_id and self._active_binary_id in self._records:
             self._records[self._active_binary_id].active = False
-
-        # Open the .i64 (0.65s warm)
-        workspace_binary = self._lifecycle.workspace_binary(lc)
-        self._open_database(workspace_binary)
-
-        # Fill in real metadata from IDA
-        import ida_funcs
-        import ida_strlist
-        import idautils
-        rec.function_count = ida_funcs.get_func_qty()
-        rec.exports_count = len(list(idautils.Entries()))
-        rec.strings_count = ida_strlist.get_strlist_qty()
-        rec.active = True
-        rec.analysis_ready = True
-        self._active_binary_id = binary_id
-
-        # Update lifecycle state
-        lc.state = BinaryState.ACTIVE
-        lc.function_count = rec.function_count
-        self._lifecycle._save(lc)
 
         # Load cached index if available
         index_path = self._index_cache_path(rec.sha256)
         if index_path.exists() and binary_id not in self._indices:
             self._indices[binary_id] = FunctionIndex.load(index_path)
+        if binary_id in self._indices:
+            rec.function_count = len(self._indices[binary_id].entries)
 
-    def _open_database(self, path: Path) -> None:
-        # Clean stale lock files from prior hard-kill. IDA uses .id0/.id1/.nam/.til
-        # as intermediate format; if the process was killed mid-analysis, these
-        # remain and block re-open with error code 4.
-        for ext in ('.id0', '.id1', '.id2', '.nam', '.til'):
-            stale = path.parent / (path.name + ext)
-            if stale.exists():
-                try:
-                    stale.unlink()
-                except OSError:
-                    # Best-effort cleanup of a stale IDA lock file from a prior
-                    # hard-kill; if unlink fails, open_database below will fail
-                    # loudly with the real error code.
-                    pass
-        rc = self._ida.open_database(str(path), True)
-        if rc != 0:
-            raise RuntimeError(f"open_database failed for {path} with code {rc}")
+        rec.active = True
+        rec.analysis_ready = True
+        self._active_binary_id = binary_id
 
-
-    def _ensure_analysis(self) -> None:
-        """Block until auto-analysis is complete. Call only when full index is needed."""
-        import ida_auto
-        if not ida_auto.auto_is_ok():
-            ida_auto.auto_wait()
+        if lc.state < BinaryState.ACTIVE:
+            lc.state = BinaryState.ACTIVE
+            lc.function_count = rec.function_count
+            self._lifecycle._save(lc)
 
     def _ensure_indexed(self, binary_id: str) -> None:
-        """Ensure the function index exists for this binary. Blocks on analysis if needed."""
+        """Ensure the cached function index is loaded for this binary."""
         if binary_id in self._indices:
             return
-        self._ensure_analysis()
         rec = self._require(binary_id)
         self._indices[binary_id] = self._load_or_build_index(rec.sha256)
 
@@ -801,9 +723,10 @@ class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
         index_path = self._index_cache_path(sha256)
         if index_path.exists():
             return FunctionIndex.load(index_path)
-        index = build_function_index()
-        index.save(index_path)
-        return index
+        raise RuntimeError(
+            f"No function index at {index_path}. The cache generator has not "
+            f"finished building it yet; poll_analysis to check progress."
+        )
 
 
     def evict_lru(self, keep_n: int = 50) -> list[str]:
@@ -836,38 +759,6 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
-
-
-def _bitness() -> int:
-    import ida_ida
-
-    return 64 if ida_ida.inf_is_64bit() else (32 if ida_ida.inf_is_32bit_exactly() else 16)
-
-
-def _arch_name() -> str:
-    import ida_ida
-
-    return str(ida_ida.inf_get_procname())
-
-
-def _xref_type_name(xtype: int) -> str:
-    """Convert xref type constant to name. IDA 9.0 removed get_xref_type_name."""
-    names = {
-        0: 'Data_Unknown', 1: 'Data_Offset', 2: 'Data_Write', 3: 'Data_Read',
-        4: 'Data_Text', 5: 'Data_Informational',
-        16: 'Code_Far_Call', 17: 'Code_Near_Call', 18: 'Code_Far_Jump',
-        19: 'Code_Near_Jump', 20: 'Code_User', 21: 'Ordinary_Flow',
-    }
-    return names.get(xtype, f'type_{xtype}')
-
-
-def _seg_perms(seg: Any) -> str:
-    import ida_segment
-
-    r = "r" if seg.perm & ida_segment.SEGPERM_READ else "-"
-    w = "w" if seg.perm & ida_segment.SEGPERM_WRITE else "-"
-    x = "x" if seg.perm & ida_segment.SEGPERM_EXEC else "-"
-    return f"{r}{w}{x}"
 
 
 def _pe_mitigations(path: Path) -> dict[str, Any]:

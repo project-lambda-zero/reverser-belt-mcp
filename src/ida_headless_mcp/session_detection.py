@@ -10,10 +10,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._resolve import _normalize_api_name, _resolve_address
+from ._resolve import _normalize_api_name
 from .guards import requires
 from .lifecycle import BinaryState
 from .pe_reader import PEReader
+from .unsupported import unsupported_tool_response
 
 __all__ = ["DetectionMixin"]
 
@@ -50,388 +51,34 @@ def _get_all_strings(rec: Any, index: Any) -> set[str]:
 class DetectionMixin:
     """Detection tool implementations for IDABinarySessionManager."""
 
-    @requires(BinaryState.ACTIVE)
+    @requires(None)
     def detect_stack_strings(self, binary_id: str, address_or_name: str) -> dict:
         """Detect strings constructed on the stack at runtime.
 
-        Reconstructs strings written byte/word/dword/qword at a time to stack
-        frame slots. Uses the destination displacement (not instruction order)
-        to place bytes in a virtual stack buffer keyed by ``(base_reg, offset)``,
-        then extracts maximal runs of printable ASCII (and UTF-16LE) of length
-        >= 4 -- the same threshold FLOSS uses for its mov heuristic.
-
-        Handles patterns produced by:
-            * MSVC-style byte stores: ``mov byte ptr [rbp-X], 'c'``
-            * Clang -O1 packed stores: ``mov qword ptr [rbp-X], <imm64>``
-            * lea + mov forwarding: ``lea rax, [rbp-X]; mov [rax+N], imm``
-
-        Args:
-            binary_id: Opaque binary handle.
-            address_or_name: Function address (``0x...``) or name to scan.
-
-        Returns:
-            Mapping with ``binary_id``, ``function``, ``stack_strings_found``
-            count, and a ``strings`` list of ``{string, address, stack_offset,
-            length, encoding}`` entries sorted by source instruction address.
+        Reconstructing stack strings requires per-instruction operand
+        decoding from the IDA disassembler, which the kuna backend does not
+        expose, so this tool reports an unsupported status.
         """
-        import ida_funcs
-        import ida_idp
-        import ida_ua
-        import idautils
-
-        ea = _resolve_address(address_or_name)
-        func = ida_funcs.get_func(ea)
-        if func is None:
-            raise ValueError(f"No function at {address_or_name!r}")
-
-        STACK_REGS = {"rsp", "rbp", "esp", "ebp", "sp", "bp"}
-        SIGN_MASK_64 = 1 << 63
-        SIGN_WRAP_64 = 1 << 64
-
-        def _signed(val: int) -> int:
-            """Two's-complement sign-extend a 64-bit displacement."""
-            return val - SIGN_WRAP_64 if val & SIGN_MASK_64 else val
-
-        def _reg_canonical(reg_idx: int) -> str:
-            """Pick the widest valid name for a register index."""
-            for sz in (8, 4, 2, 1):
-                name = ida_idp.get_reg_name(reg_idx, sz)
-                if name:
-                    return name.lower()
-            return ""
-
-        width_for_dtype = {
-            ida_ua.dt_byte: 1,
-            ida_ua.dt_word: 2,
-            ida_ua.dt_dword: 4,
-            ida_ua.dt_qword: 8,
-        }
-        mask_for_dtype = {
-            ida_ua.dt_byte: 0xFF,
-            ida_ua.dt_word: 0xFFFF,
-            ida_ua.dt_dword: 0xFFFFFFFF,
-            ida_ua.dt_qword: (1 << 64) - 1,
-        }
-
-        # Mnemonics whose op0=reg writes to the destination register.  Used to
-        # invalidate stale ``lea`` aliases when the alias register is reloaded.
-        REG_CLOBBER_MNEMS = {
-            "mov", "movsx", "movzx", "movsxd", "lea", "xor", "and", "or",
-            "add", "sub", "shl", "shr", "sar", "rol", "ror", "imul", "mul",
-            "neg", "not", "inc", "dec", "pop", "xchg", "bswap", "lzcnt",
-            "tzcnt", "popcnt", "cmove", "cmovne", "cmovz", "cmovnz",
-            "cmovl", "cmovle", "cmovg", "cmovge", "cmova", "cmovae",
-            "cmovb", "cmovbe", "cmovs", "cmovns",
-        }
-
-        # Virtual stack buffer: (base_reg, signed_offset) -> (byte, source_ea).
-        # Last write wins -- mirrors real CPU semantics for overlapping stores.
-        buffer: dict[tuple[str, int], tuple[int, int]] = {}
-
-        # Aliases established by ``lea reg, [stack_reg + disp]``.
-        aliases: dict[str, tuple[str, int]] = {}
-
-        for head in idautils.Heads(func.start_ea, func.end_ea):
-            insn = ida_ua.insn_t()
-            if ida_ua.decode_insn(insn, head) <= 0:
-                continue
-
-            mnem = (ida_ua.ua_mnem(head) or "").lower()
-            dst = insn.ops[0]
-            src = insn.ops[1]
-
-            # Establish/refresh stack alias from a ``lea``.
-            if (
-                mnem == "lea"
-                and dst.type == ida_ua.o_reg
-                and src.type in (ida_ua.o_displ, ida_ua.o_phrase)
-            ):
-                dst_name = _reg_canonical(dst.reg)
-                if dst_name:
-                    aliases.pop(dst_name, None)
-                    src_base = _reg_canonical(src.reg)
-                    if src_base in STACK_REGS:
-                        src_disp = (
-                            _signed(src.addr) if src.type == ida_ua.o_displ else 0
-                        )
-                        aliases[dst_name] = (src_base, src_disp)
-                continue
-
-            # Any other reg-destination instruction kills a tracked alias.
-            if (
-                mnem in REG_CLOBBER_MNEMS
-                and dst.type == ida_ua.o_reg
-            ):
-                clobbered = _reg_canonical(dst.reg)
-                if clobbered:
-                    aliases.pop(clobbered, None)
-            elif mnem == "call":
-                # Calls clobber volatile regs; flush all aliases conservatively.
-                aliases.clear()
-
-            if mnem != "mov":
-                continue
-            if dst.type not in (ida_ua.o_displ, ida_ua.o_phrase):
-                continue
-            if src.type != ida_ua.o_imm:
-                continue
-            if dst.dtype not in width_for_dtype:
-                continue
-
-            base_name = _reg_canonical(dst.reg)
-            disp = _signed(dst.addr) if dst.type == ida_ua.o_displ else 0
-
-            if base_name in STACK_REGS:
-                stack_base, stack_offset = base_name, disp
-            elif base_name in aliases:
-                alias_base, alias_off = aliases[base_name]
-                stack_base, stack_offset = alias_base, alias_off + disp
-            else:
-                continue
-
-            width = width_for_dtype[dst.dtype]
-            value = src.value & mask_for_dtype[dst.dtype]
-            try:
-                raw = value.to_bytes(width, "little")
-            except OverflowError:
-                continue
-
-            for i, byte in enumerate(raw):
-                buffer[(stack_base, stack_offset + i)] = (byte, head)
-
-        # Group buffer entries by stack base so each frame slot is scanned in
-        # offset order, independent of the instruction order that wrote them.
-        grouped: dict[str, dict[int, tuple[int, int]]] = {}
-        for (base, off), (byte, src_ea) in buffer.items():
-            grouped.setdefault(base, {})[off] = (byte, src_ea)
-
-        strings_found: list[dict] = []
-        seen: set[tuple[str, int, str]] = set()
-
-        for base, slots in grouped.items():
-            offsets = sorted(slots.keys())
-            if not offsets:
-                continue
-
-            # ASCII pass: maximal runs of consecutive printable bytes.
-            i = 0
-            while i < len(offsets):
-                start_i = i
-                run_offset = offsets[i]
-                run_bytes: list[int] = []
-                run_ea = slots[run_offset][1]
-                prev_off = run_offset - 1
-                while i < len(offsets):
-                    off = offsets[i]
-                    byte, _ea = slots[off]
-                    if off != prev_off + 1 or not (0x20 <= byte <= 0x7E):
-                        break
-                    run_bytes.append(byte)
-                    prev_off = off
-                    i += 1
-                if len(run_bytes) >= 4:
-                    key = (base, run_offset, "ascii")
-                    if key not in seen:
-                        seen.add(key)
-                        strings_found.append({
-                            "string": "".join(chr(b) for b in run_bytes),
-                            "address": f"0x{run_ea:x}",
-                            "stack_offset": run_offset,
-                            "length": len(run_bytes),
-                            "encoding": "ascii",
-                        })
-                if i == start_i:
-                    i += 1
-
-            # UTF-16LE pass: pairs of (printable_low, 0x00) for >= 4 chars.
-            i = 0
-            while i < len(offsets):
-                start_i = i
-                start_off = offsets[i]
-                chars: list[int] = []
-                char_ea = slots[start_off][1]
-                cur = start_off
-                while cur in slots and (cur + 1) in slots:
-                    lo, ea_lo = slots[cur]
-                    hi, _ea_hi = slots[cur + 1]
-                    if hi != 0 or not (0x20 <= lo <= 0x7E):
-                        break
-                    if not chars:
-                        char_ea = ea_lo
-                    chars.append(lo)
-                    cur += 2
-                if len(chars) >= 4:
-                    key = (base, start_off, "utf16le")
-                    if key not in seen:
-                        seen.add(key)
-                        strings_found.append({
-                            "string": "".join(chr(c) for c in chars),
-                            "address": f"0x{char_ea:x}",
-                            "stack_offset": start_off,
-                            "length": len(chars),
-                            "encoding": "utf16le",
-                        })
-                    while i < len(offsets) and offsets[i] < cur:
-                        i += 1
-                if i == start_i:
-                    i += 1
-
-        strings_found.sort(key=lambda s: (int(s["address"], 16), s["encoding"]))
-
-        return {
-            "binary_id": binary_id,
-            "function": address_or_name,
-            "stack_strings_found": len(strings_found),
-            "strings": strings_found,
-        }
-
-    @requires(BinaryState.ACTIVE)
-    def generate_yara_rule(self, binary_id: str, address_or_name: str) -> dict:
-        """Generate a YARA rule from function basic blocks with relocation masking.
-
-        Algorithm (ported from Willi Ballenthin / FLARE team):
-        1. Split function into basic blocks via FlowChart
-        2. For each BB, iterate instructions
-        3. Use ida_fixups to detect relocated bytes -> wildcard them
-        4. Wildcard entire call instructions (targets always change)
-        5. Drop trailing jumps from each BB
-        6. Skip BBs with fewer than 4 unmasked bytes
-        7. Condition: 'all of them' for precision, or N-of-M for resilience
-        """
-        import hashlib
-
-        import ida_bytes
-        import ida_funcs
-        import ida_name
-        import ida_ua
-        import idaapi
-
-        MIN_BB_BYTE_COUNT = 4
-
-        ea = _resolve_address(address_or_name)
-        func = ida_funcs.get_func(ea)
-        if func is None:
-            raise ValueError(f"No function at {address_or_name!r}")
-
-        func_name = ida_name.get_ea_name(func.start_ea) or f"sub_{func.start_ea:x}"
-        safe_name = "".join(c if c.isalnum() or c == "_" else "_" for c in func_name)
-
-        def _is_jump(va: int) -> bool:
-            """Check if instruction at va is a jump."""
-            mnem = ida_ua.ua_mnem(va) or ""
-            return mnem.startswith("j")
-
-        def _is_call(va: int) -> bool:
-            """Check if instruction at va is a call."""
-            mnem = ida_ua.ua_mnem(va) or ""
-            return mnem == "call"
-
-        def _get_fixup_byte_addrs(va: int, size: int) -> set:
-            """Get set of byte addresses that have fixup/relocation info."""
-            addrs = set()
-            if not idaapi.contains_fixups(va, size):
-                return addrs
-            fixup_ea = idaapi.get_next_fixup_ea(va)
-            while fixup_ea < va + size:
-                # Fixup is typically 4 bytes (32-bit reloc) or 8 bytes
-                fixup_size = 4  # Conservative default for x86_64 RIP-relative
-                for i in range(fixup_size):
-                    addrs.add(fixup_ea + i)
-                fixup_ea = idaapi.get_next_fixup_ea(fixup_ea + fixup_size)
-            return addrs
-
-        def _mask_basic_block(bb_start: int, bb_end: int) -> list:
-            """Generate masked hex bytes for one basic block."""
-            masked = []
-            insn_vas = []
-            va = bb_start
-            while va < bb_end and va != idaapi.BADADDR:
-                insn_vas.append(va)
-                va = ida_bytes.next_head(va, bb_end)
-
-            if not insn_vas:
-                return masked
-
-            # Drop trailing jump
-            if _is_jump(insn_vas[-1]):
-                insn_vas = insn_vas[:-1]
-
-            for va in insn_vas:
-                size = ida_bytes.get_item_size(va)
-                raw = ida_bytes.get_bytes(va, size)
-                if not raw:
-                    continue
-
-                if _is_call(va):
-                    # Wildcard entire call instruction
-                    masked.extend(["??"] * size)
-                else:
-                    fixup_addrs = _get_fixup_byte_addrs(va, size)
-                    for i, b in enumerate(raw):
-                        if (va + i) in fixup_addrs:
-                            masked.append("??")
-                        else:
-                            masked.append(f"{b:02X}")
-
-            return masked
-
-        # Generate per-basic-block patterns
-        bb_rules = []
-        for bb in idaapi.FlowChart(func):
-            masked = _mask_basic_block(bb.start_ea, bb.end_ea)
-            # Count non-masked bytes
-            unmasked = sum(1 for b in masked if b != "??")
-            if unmasked < MIN_BB_BYTE_COUNT:
-                continue
-            bb_rules.append((bb.start_ea, masked))
-
-        if not bb_rules:
-            return {"binary_id": binary_id, "error": "No suitable basic blocks"}
-
-        # Build rule
-        sha = hashlib.sha256(
-            ida_bytes.get_bytes(func.start_ea, min(func.size(), 64)) or b""
-        ).hexdigest()[:12]
-
-        strings_lines = []
-        for i, (bb_va, masked) in enumerate(bb_rules):
-            hex_str = " ".join(masked)
-            strings_lines.append(
-                f"        $bb_{i}_0x{bb_va:x} = {{ {hex_str} }}"
-            )
-        strings_block = "\n".join(strings_lines)
-
-        # Condition: all BBs for precision, or 2/3 if many blocks
-        n_blocks = len(bb_rules)
-        if n_blocks <= 3:
-            condition = "all of them"
-        else:
-            threshold = max(2, n_blocks * 2 // 3)
-            condition = f"{threshold} of them"
-
-        rule = (
-            f"rule {safe_name}_{sha} {{\n"
-            f"    meta:\n"
-            f"        description = \"Auto-generated from {func_name}\"\n"
-            f"        address = \"0x{func.start_ea:x}\"\n"
-            f"        size = {func.size()}\n"
-            f"        basic_blocks = {n_blocks}\n"
-            f"    strings:\n"
-            f"{strings_block}\n"
-            f"    condition:\n"
-            f"        {condition}\n"
-            f"}}"
+        self._require(binary_id)
+        return unsupported_tool_response(
+            "detect_stack_strings",
+            "Requires IDA instruction decoder; not available with kuna backend",
         )
 
-        total_bytes = sum(len(m) for _, m in bb_rules)
-        wildcarded = sum(1 for _, m in bb_rules for b in m if b == "??")
+    @requires(None)
+    def generate_yara_rule(self, binary_id: str, address_or_name: str) -> dict:
+        """Generate a YARA rule from a function's basic blocks.
 
-        return {
-            "binary_id": binary_id, "function": func_name,
-            "address": f"0x{func.start_ea:x}", "size": func.size(),
-            "rule": rule, "basic_blocks": n_blocks,
-            "wildcarded_bytes": wildcarded, "total_bytes": total_bytes,
-        }
+        Byte-accurate rule generation with relocation masking requires the
+        IDA instruction decoder and fixup data, which the kuna backend does
+        not expose, so this tool reports an unsupported status.
+        """
+        self._require(binary_id)
+        return unsupported_tool_response(
+            "generate_yara_rule",
+            "Requires IDA instruction decoder and relocation data; not "
+            "available with kuna backend",
+        )
 
     @requires(BinaryState.INDEXED)
     def capa_scan(self, binary_id: str) -> dict:
@@ -729,7 +376,7 @@ class DetectionMixin:
             if not e.is_thunk:
                 for c in e.callees:
                     all_apis.add(_normalize_api_name(c))
-        
+
         all_strings = {s.lower() for s in _get_all_strings(rec, index)}
 
         # Also scan import table directly

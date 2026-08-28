@@ -14,6 +14,7 @@ from typing import Any
 from .diff import diff_binary_indexes, diff_function_payloads
 from .guards import requires
 from .lifecycle import BinaryState
+from .unsupported import unsupported_tool_response
 
 __all__ = ["AnalysisMixin"]
 
@@ -89,61 +90,52 @@ class AnalysisMixin:
             "pattern_hits": pattern_hits,
         }
 
-    @requires(BinaryState.ACTIVE)
+    @requires(None)
     def entropy_analysis(self, binary_id: str) -> dict[str, Any]:
         """Compute per-section Shannon entropy for packing/encryption detection."""
         import math
 
-        self._require(binary_id)
+        import lief
 
+        rec = self._require(binary_id)
         section_entropy: list[dict[str, Any]] = []
         high_entropy_count = 0
 
-        import ida_bytes
-        import ida_segment
-        import idautils
-
-        for seg_ea in idautils.Segments():
-            seg = ida_segment.getseg(seg_ea)
-            if seg is None:
-                continue
-            name = ida_segment.get_segm_name(seg)
-            size = seg.size()
+        binary = lief.parse(str(rec.path))
+        sections = list(binary.sections) if binary is not None else []
+        for section in sections:
+            content = bytes(section.content)
+            size = len(content)
             if size == 0:
                 continue
-
-            # Sample up to 64KB for entropy calculation
-            sample_size = min(size, 65536)
+            sample = content[:65536]
             byte_counts = [0] * 256
-            for offset in range(sample_size):
-                b = ida_bytes.get_byte(seg.start_ea + offset)
+            for b in sample:
                 byte_counts[b] += 1
-
             entropy = 0.0
             for count in byte_counts:
                 if count == 0:
                     continue
-                p = count / sample_size
+                p = count / len(sample)
                 entropy -= p * math.log2(p)
-
             is_high = entropy > 7.0
             if is_high:
                 high_entropy_count += 1
-
+            va = int(getattr(section, "virtual_address", 0) or 0)
             section_entropy.append({
-                'name': name,
-                'start': f'0x{seg.start_ea:x}',
-                'size': size,
-                'entropy': round(entropy, 3),
-                'high_entropy': is_high,
+                "name": section.name,
+                "start": f"0x{va:x}",
+                "size": size,
+                "entropy": round(entropy, 3),
+                "high_entropy": is_high,
             })
 
         return {
             "binary_id": binary_id,
             "sections": section_entropy,
             "high_entropy_sections": high_entropy_count,
-            "verdict": 'likely_packed' if high_entropy_count >= 2 else (
-                'partially_encrypted' if high_entropy_count == 1 else 'normal'
+            "verdict": "likely_packed" if high_entropy_count >= 2 else (
+                "partially_encrypted" if high_entropy_count == 1 else "normal"
             ),
         }
 
@@ -294,79 +286,20 @@ class AnalysisMixin:
             "elapsed_s": elapsed,
         }
 
-    @requires(BinaryState.ACTIVE)
+    @requires(None)
     def recover_class_hierarchy(self, binary_id: str) -> dict[str, Any]:
-        """Recover C++ class hierarchy via .rdata vtable scan + xref analysis.
+        """Recover C++ class hierarchy from vtables.
 
-        Algorithm:
-        1. Scan .rdata for vtable-shaped arrays (consecutive function pointers)
-        2. For each vtable, find xrefs TO it (constructors that install it)
-        3. Read vtable entries to get virtual method list
-        No mass decompilation -- uses xrefs and ida_bytes only.
+        The vtable constructor resolution step depends on the IDA
+        cross-reference database, which the kuna backend does not expose, so
+        this tool reports an unsupported status instead of partial results.
         """
-        import ida_bytes
-        import ida_funcs
-        import ida_name
-        import ida_segment
-        import idautils
-
-        from .recovery import recover_class_hierarchy
-
-        vtables: list[dict] = []
-        constructors: list[dict] = []
-
-        # Step 1: Scan .rdata/.rodata for vtable candidates
-        seg = ida_segment.get_first_seg()
-        while seg:
-            seg_name = ida_segment.get_segm_name(seg) or ""
-            if "rdata" in seg_name.lower() or "rodata" in seg_name.lower():
-                ea = seg.start_ea
-                while ea < seg.end_ea - 16:
-                    # Check for consecutive code pointers
-                    ptrs: list[str] = []
-                    cur = ea
-                    while cur < seg.end_ea:
-                        val = ida_bytes.get_qword(cur)
-                        if val == 0:
-                            break
-                        fn = ida_funcs.get_func(val)
-                        if fn is None:
-                            break
-                        ptrs.append(f"0x{val:x}")
-                        cur += 8
-                    if len(ptrs) >= 3:
-                        vtables.append({"address": f"0x{ea:x}", "entries": ptrs})
-                        # Find constructors via xrefs TO this vtable address
-                        for xref in idautils.XrefsTo(ea, 0):
-                            ctor_func = ida_funcs.get_func(xref.frm)
-                            if ctor_func:
-                                constructors.append({
-                                    "constructor": ida_name.get_ea_name(ctor_func.start_ea),
-                                    "vtable": f"0x{ea:x}",
-                                    "xref_from": f"0x{xref.frm:x}",
-                                })
-                        ea = cur
-                    else:
-                        ea += 8
-            seg = ida_segment.get_next_seg(seg.start_ea)
-
-        idx = self._indices.get(binary_id)
-        func_entries: list[dict[str, Any]] = []
-        if idx:
-            func_entries = [
-                {
-                    "address": f"0x{e.address:x}",
-                    "name": e.name,
-                    "callees": list(e.callees),
-                }
-                for e in idx.entries
-            ]
-        result = recover_class_hierarchy(
-            vtables[:100], func_entries, constructors=constructors,
+        self._require(binary_id)
+        return unsupported_tool_response(
+            "recover_class_hierarchy",
+            "Requires IDA cross-reference database for vtable constructor "
+            "resolution; not available with kuna backend",
         )
-        result["binary_id"] = binary_id
-        result["constructors_found"] = constructors[:50]
-        return result
 
     @requires(BinaryState.INDEXED)
     def diff_binary(self, binary_id_old: str, binary_id_new: str) -> dict[str, Any]:
