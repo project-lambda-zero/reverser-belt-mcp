@@ -19,7 +19,7 @@ this apart on Twitter the moment we publish.
 
 ## Architecture (8 rules)
 
-1. **Server NEVER imports idalib.** Not today, not in a hotfix, not "just for this one thing." The separation is the architecture. Break it and everything collapses.
+1. **Server NEVER invokes the decompiler in-process.** No `kuna` subprocess, no LIEF parse, no binary analysis inside the MCP server process. Workers own the backend; the server reads the on-disk cache and nothing else. Not today, not in a hotfix, not "just for this one thing." The separation is the architecture. Break it and everything collapses.
 
 2. **Every tool returns in <2 seconds or says WHY it can't.** The pending response must include: worker_action, worker_phase, queue_depth, and a human-readable message. "pending" alone is banned.
 
@@ -47,13 +47,13 @@ this apart on Twitter the moment we publish.
 
 12. **Endianness must be explicit.** Crypto signatures, constant matchers, and binary readers must document and handle both LE and BE. No implicit "it works on my x86 test" that breaks on ARM samples.
 
-13. **Function resolution must handle all IDA name forms.** `sub_140001000`, `0x140001000`, `_main`, `main`, `?mangled@name`. Every tool that takes `address_or_name` must resolve through the same `_resolve_address` helper.
+13. **Function resolution must handle all kuna name forms.** `sub_140001064` (kuna's synthesized name for functions without a symbol), `0x140001064` (the `address_hex` field kuna emits), demangled symbol names, and aliases from the binary's symbol/export tables. Every tool that takes `address_or_name` must resolve through the same `_resolve_address` helper.
 
 14. **No heuristic without a threshold constant.** `MIN_NUMBER_OF_MOVS = 5`, `MIN_BB_BYTE_COUNT = 4`. Magic numbers in if-statements are invisible design decisions. Name them.
 
 15. **Test on at least 3 binary sizes.** Every tool must be verified on: a small binary (<100KB), a medium binary (1-5MB), and a large binary (10MB+). A tool that only works on test_crypto.exe is a demo, not a tool.
 
-16. **CTree node coverage must be documented.** `ctree_to_smt.py` handles N of 80+ node types. The README/docstring must say which ones. New proofs that hit unsupported nodes must degrade gracefully with a warning, not silently produce garbage.
+16. **Tools with no kuna equivalent return a structured unsupported envelope.** Hex-Rays microcode tools (`get_microcode`, `query_ctree`, `trace_dataflow`, `def_use`, `value_ranges`, `hexrays_warnings`, `pseudocode_slice_view`, `interprocedural_taint`), SMT proof tools (`prove_bounds_sufficient`, `prove_predicate_opaque`, `prove_equivalence`, `prove_overflow`, `assess_exploitability`), and CTree/microcode-bound analysis tools (`search_pattern`, `constrained_reachability`, `recover_cfg`, `detect_protocol_state_machine`, `detect_obfuscation`, `detect_dynamic_resolution`) MUST remain registered and MUST return `{"status": "unsupported", "tool": "<name>", "reason": "<why>"}`. Silent no-ops, empty results, or fabricated success payloads are banned. Tools that DO have a kuna path must degrade with a named warning when they hit unhandled input, not produce garbage.
 
 ---
 
@@ -69,7 +69,7 @@ this apart on Twitter the moment we publish.
 
 21. **One file, one responsibility.** `session.py` is 3287 lines doing everything from decompile to YARA to CAPA to stack strings. Split it. 500 lines per file maximum for implementation files.
 
-22. **Hardcoded paths are banned.** `config.py` line 81 has a Windows path. All paths come from settings or environment. Zero assumptions about where IDA or the cache lives.
+22. **Hardcoded paths are banned.** `config.py` line 81 has a Windows path. All paths come from settings or environment. Zero assumptions about where the `kuna` binary (via `KUNA_BIN` or PATH) or the cache lives.
 
 23. **Every `except` block either logs or re-raises.** If you catch an exception and do nothing with it, you just made the next bug unfindable. Write to stderr, write to error file, or don't catch.
 
@@ -83,7 +83,7 @@ this apart on Twitter the moment we publish.
 
 26. **No leaked paths, hashes, or evidence in git history.** `.gitignore` blocks `*.exe`, `cache/`, `evidence/`, `malware_files/`. `filter-branch` applied before any public push. Check with `git log --all -p | grep -i "C:\\Users"`.
 
-27. **Error messages must be actionable.** "Failed" is not an error message. "open_database failed: .i64 not found at /path/to/workspace/target.exe.i64 -- run open_binary first" is.
+27. **Error messages must be actionable.** "Failed" is not an error message. "decompile failed: index.json not found at /cache/<sha256>/index.json -- run open_binary first to build the function index" is.
 
 28. **No dependency on global state initialization order.** If tool A must be called before tool B, the error from B must say so. No silent empty results because the user called things in the wrong order.
 
@@ -137,7 +137,7 @@ Rules that should be programmatically enforced (future):
 | 18 (no god objects) | 3 classes: session.py (72), lifecycle.py (21), cache_reader.py (15) | Split session.py by domain |
 | 19 (docstrings) | 60 public functions missing | Add Google-style docstrings |
 | 20 (7+ params) | 12 functions | Use typed dicts or dataclasses |
-| 21 (file size) | 3 files >1000 LOC: session(3287), server(1913), hexrays(1700) | Split by responsibility |
+| 21 (file size) | Large files remain in `session.py` and `server.py`; recount pending after the kuna migration settled | Split by responsibility |
 
 ### Consistency (quality gate)
 
@@ -148,7 +148,6 @@ Rules that should be programmatically enforced (future):
 | `sha` vs `sha256` naming | 1 instance in lifecycle.py (`_evict_worker`) | Rename to `sha256` |
 | `import json as _json` in function bodies | 5 sites (server, detection, binary_worker) | Import at module level or use existing import |
 | Return key naming chaos | `_count` (9), `_found` (6), `_total` (9) | Convention: `X_count` for how many, `X_found` for search results, `total_X` for aggregates |
-| Magic number 128 (angr state limit) | 1 in hexrays_analysis | `MAX_ACTIVE_STATES = 128` |
 | Magic number 259 (STILL_ACTIVE) | 1 in lifecycle | Already has comment, acceptable |
 | `binary_id` added to result inconsistently | 21 `result["binary_id"]=` vs 32 inline in dict literal | Pick one pattern: always add post-hoc in server.py, never in session.py |
 
@@ -169,8 +168,8 @@ Rules that should be programmatically enforced (future):
 | Topic | Convention | Rationale |
 |---|---|---|
 | Error reporting | Tools return `{"error": "msg"}` for expected failures. Raise `ValueError`/`KeyError` for programmer errors (invalid binary_id, bad address). | Agents can handle error dicts; raises become MCP error responses. |
-| Address format | Always `f"0x{ea:x}"` (lowercase hex, 0x prefix) | Consistent, matches IDA display. |
+| Address format | Always `f"0x{ea:x}"` (lowercase hex, 0x prefix) | Consistent, matches the `address_hex` field kuna emits. |
 | Parameter naming | `binary_id`, `sha256`, `address_or_name` | Never abbreviate: no `sha`, `addr`, `bid`. |
 | Return key style | `snake_case`. Counts: `X_count`. Search results: `X_found`. Aggregates: `total_X`. | Predictable for agent JSON parsing. |
-| Imports | Module-level for stdlib/project. Inside functions ONLY for `ida_*` (which crash server). | `import json as _json` inside functions is banned. |
+| Imports | Module-level for stdlib and project modules. No in-function import carve-outs -- the old `ida_*` exception no longer applies because there are no `ida_*` modules in this codebase. | `import json as _json` inside functions is banned. |
 | `binary_id` in results | session.py methods do NOT add binary_id. server.py adds it post-hoc (`cached["binary_id"] = binary_id`). | Single responsibility: session doesn't know its own binary_id. |
