@@ -13,6 +13,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
+import time as _time
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,11 @@ from mcp.server.fastmcp import FastMCP
 from .cache_reader import CacheReader
 from .config import load_settings
 from .lifecycle import BinaryState, LifecycleManager
+from .unsupported import unsupported_tool_response
+
+_MICROCODE_UNSUPPORTED_REASON = (
+    "Requires Hex-Rays microcode engine; not available with kuna backend"
+)
 
 __all__ = ["create_server", "main", "main_http"]
 
@@ -30,10 +37,6 @@ mcp = FastMCP(
     host="127.0.0.1",
     port=int(os.environ.get("IDA_HEADLESS_MCP_PORT", "18820")),
 )
-
-
-import threading
-import time as _time
 
 
 class _Frontend:
@@ -1404,19 +1407,9 @@ def query_ctree(
         limit: Maximum matches to return.
 
     Returns:
-        Matching call expressions with locations, or pending status.
+        Structured unsupported envelope; the kuna backend has no CTree.
     """
-    return _ida_tool(
-        "query_ctree",
-        binary_id,
-        key=address_or_name,
-        address_or_name=address_or_name,
-        target_function=target_function,
-        argument_index=argument_index,
-        contains_operation=contains_operation,
-        operand_type_is=operand_type_is,
-        limit=limit,
-    )
+    return unsupported_tool_response("query_ctree", _MICROCODE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -1429,11 +1422,9 @@ def get_microcode(binary_id: str, address_or_name: str, maturity: str = "current
         maturity: Microcode maturity level (e.g., 'current').
 
     Returns:
-        Textual microcode listing, or pending status.
+        Structured unsupported envelope; the kuna backend emits no microcode.
     """
-    return _ida_tool(
-        "get_microcode", binary_id, key=address_or_name, address_or_name=address_or_name, maturity=maturity
-    )
+    return unsupported_tool_response("get_microcode", _MICROCODE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -1459,19 +1450,9 @@ def trace_dataflow(
         max_steps: Maximum hops to follow.
 
     Returns:
-        Backward trace with hop chain and source match, or pending status.
+        Structured unsupported envelope; the kuna backend has no microcode dataflow.
     """
-    key = f"{address_or_name}_{sink_function}_{sink_argument_index}"
-    return _ida_tool(
-        "trace_dataflow",
-        binary_id,
-        key=key,
-        address_or_name=address_or_name,
-        sink_function=sink_function,
-        sink_argument_index=sink_argument_index,
-        source_contains=source_contains,
-        max_steps=max_steps,
-    )
+    return unsupported_tool_response("trace_dataflow", _MICROCODE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -1483,9 +1464,9 @@ def hexrays_warnings(binary_id: str, address_or_name: str) -> dict:
         address_or_name: Function address (0x...) or name.
 
     Returns:
-        Decompiler warnings as confidence signals, or pending status.
+        Structured unsupported envelope; the kuna backend emits no Hex-Rays warnings.
     """
-    return _ida_tool("hexrays_warnings", binary_id, key=address_or_name, address_or_name=address_or_name)
+    return unsupported_tool_response("hexrays_warnings", _MICROCODE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -1508,19 +1489,9 @@ def pseudocode_slice_view(
         max_slices: Maximum slices to return.
 
     Returns:
-        Focused pseudocode slices, or pending status.
+        Structured unsupported envelope; slicing needs the Hex-Rays CTree.
     """
-    key = f"{address_or_name}_{focus_callee}_{focus_address}"
-    return _ida_tool(
-        "pseudocode_slice",
-        binary_id,
-        key=key,
-        address_or_name=address_or_name,
-        focus_callee=focus_callee,
-        focus_address=focus_address,
-        context_lines=context_lines,
-        max_slices=max_slices,
-    )
+    return unsupported_tool_response("pseudocode_slice_view", _MICROCODE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -1534,18 +1505,9 @@ def def_use(binary_id: str, address_or_name: str, target_callee: str = "", max_i
         max_instructions: Maximum instructions to inspect.
 
     Returns:
-        Use/def chains showing instruction reads and writes,
-        or pending status.
+        Structured unsupported envelope; use/def needs the microcode engine.
     """
-    key = f"{address_or_name}_{target_callee}"
-    return _ida_tool(
-        "def_use",
-        binary_id,
-        key=key,
-        address_or_name=address_or_name,
-        target_callee=target_callee,
-        max_instructions=max_instructions,
-    )
+    return unsupported_tool_response("def_use", _MICROCODE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -1557,9 +1519,9 @@ def value_ranges(binary_id: str, address_or_name: str) -> dict:
         address_or_name: Function address (0x...) or name.
 
     Returns:
-        Value-range annotations from microcode analysis, or pending status.
+        Structured unsupported envelope; value ranges need microcode analysis.
     """
-    return _ida_tool("value_ranges", binary_id, key=address_or_name, address_or_name=address_or_name)
+    return unsupported_tool_response("value_ranges", _MICROCODE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -1583,18 +1545,9 @@ def interprocedural_taint(
         max_depth: Maximum call-chain hops to follow.
 
     Returns:
-        Taint chains showing how data flows from source to sink across functions.
+        Structured unsupported envelope; taint needs the microcode engine.
     """
-    key = f"{sink_function}_{sink_argument_index}"
-    return _ida_tool(
-        "interprocedural_taint",
-        binary_id,
-        key=key,
-        sink_function=sink_function,
-        sink_argument_index=sink_argument_index,
-        source_functions=source_functions,
-        max_depth=max_depth,
-    )
+    return unsupported_tool_response("interprocedural_taint", _MICROCODE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -2345,7 +2298,8 @@ def disassemble_function(
     def _compute():
         from .cff_analysis import disassemble_function as _fn
         r = _fn(pe_path, ea)
-        r.pop('_blocks_obj', None); r.pop('_addr_to_block', None)
+        r.pop('_blocks_obj', None)
+        r.pop('_addr_to_block', None)
         return r
     return _server_tool('disassemble_function', binary_id, address_or_name, _compute)
 
@@ -2468,7 +2422,8 @@ def patch_cff(
         'status': 'patches_queued',
         'patch_count': len(patches),
         'patches': tickets,
-        'message': f'{len(patches)} patches queued. Worker will apply them. Then call decompile() to get clean pseudocode.',
+        'message': f'{len(patches)} patches queued. Worker will apply them. '
+                   'Then call decompile() to get clean pseudocode.',
     }
 
 @mcp.tool()
