@@ -4,8 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
-from ida_headless_mcp.config import load_settings
-from ida_headless_mcp.session import IDABinarySessionManager
+from reverser_belt_mcp.config import load_settings
+from reverser_belt_mcp.session import IDABinarySessionManager
 
 DEFAULT_BINARY = None
 

@@ -1,4 +1,4 @@
-# Golden Rules -- ida-headless-mcp
+# Golden Rules -- reverser-belt-mcp
 
 32 non-negotiable rules for this codebase.
 Derived from: AILA GOLDEN_RULES.md, a VR exploit dev who hates false positives,
@@ -102,9 +102,9 @@ this apart on Twitter the moment we publish.
 Run before every commit:
 
 ```bash
-python -m py_compile src/ida_headless_mcp/*.py         # syntax
+python -m py_compile src/reverser_belt_mcp/*.py         # syntax
 python -m ruff check src/ --select E,F,W               # lint
-python -c "import ast, sys; [ast.parse(open(f).read()) for f in sys.argv[1:]]" src/ida_headless_mcp/*.py  # parse
+python -c "import ast, sys; [ast.parse(open(f).read()) for f in sys.argv[1:]]" src/reverser_belt_mcp/*.py  # parse
 ```
 
 Rules that should be programmatically enforced (future):

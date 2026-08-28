@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_headless_mcp.lief_backend import LiefBackend
+from reverser_belt_mcp.lief_backend import LiefBackend
 
 
 # ---------------------------------------------------------------------------

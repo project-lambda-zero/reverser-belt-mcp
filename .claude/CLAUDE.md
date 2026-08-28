@@ -1,11 +1,11 @@
-# ida-headless-mcp -- Claude Code Instructions
+# reverser-belt-mcp -- Claude Code Instructions
 
 Non-blocking binary analysis MCP server for IDA Pro 9.0. 69 tools. Python 3.11+, idalib backend, filesystem cache IPC.
 
 ## Repository Layout
 
 ```
-src/ida_headless_mcp/
+src/reverser_belt_mcp/
   server.py            # MCP server (69 tools, pure cache reader, ZERO idalib imports)
   binary_worker.py     # Worker process (owns .i64, processes queue, writes cache)
   session.py           # IDA analysis engine (3200 LOC, all tool implementations)
@@ -63,11 +63,11 @@ cd tools/binbit-src && cargo build --release && cd ../..
 cp tools/binbit-src/target/release/binbit.exe tools/binbit.exe
 
 # Quality gates
-python -m py_compile src/ida_headless_mcp/*.py      # syntax check
+python -m py_compile src/reverser_belt_mcp/*.py      # syntax check
 python -m ruff check src/ --select E,F,W            # lint
 
 # Run MCP server
-python -m ida_headless_mcp.server                   # stdio mode
+python -m reverser_belt_mcp.server                   # stdio mode
 ```
 
 ## Non-Negotiable Rules
@@ -128,7 +128,7 @@ Crypto signatures have `word_size` and `endian` fields. No implicit x86 assumpti
 ## Verification Checklist
 
 Before yielding any change:
-- [ ] `python -m py_compile src/ida_headless_mcp/*.py` -- no syntax errors
+- [ ] `python -m py_compile src/reverser_belt_mcp/*.py` -- no syntax errors
 - [ ] `python -m ruff check src/ --select E,F,W` -- clean
 - [ ] No new `except Exception: pass` introduced
 - [ ] No new hardcoded paths

@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_headless_mcp.kuna_backend import KunaCLI, find_kuna_binary
+from reverser_belt_mcp.kuna_backend import KunaCLI, find_kuna_binary
 
 
 # ---------------------------------------------------------------------------
@@ -78,7 +78,7 @@ def test_find_kuna_binary_fallback():
 
 def test_kuna_cli_init_resolves_path():
     """Verify constructor resolves the decompiler path when omitted."""
-    with patch("ida_headless_mcp.kuna_backend.find_kuna_binary", return_value=Path("mock_kuna")):
+    with patch("reverser_belt_mcp.kuna_backend.find_kuna_binary", return_value=Path("mock_kuna")):
         cli = KunaCLI()
         assert cli.kuna_path == Path("mock_kuna")
 

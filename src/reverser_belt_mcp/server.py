@@ -488,7 +488,7 @@ def worker_status() -> dict:
     import subprocess
     import time
 
-    from ida_headless_mcp.kuna_backend import find_kuna_binary
+    from reverser_belt_mcp.kuna_backend import find_kuna_binary
 
     # Kuna backend health check
     kuna_path = find_kuna_binary()

@@ -25,9 +25,9 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_headless_mcp import server
-from ida_headless_mcp.http_api import create_app
-from ida_headless_mcp.lifecycle import LifecycleManager
+from reverser_belt_mcp import server
+from reverser_belt_mcp.http_api import create_app
+from reverser_belt_mcp.lifecycle import LifecycleManager
 
 # Reuse the single source of truth for the tool contract instead of re-listing
 # 84 names here. pytest's prepend import mode puts this ``tests`` dir on

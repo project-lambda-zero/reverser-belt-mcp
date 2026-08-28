@@ -8,9 +8,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_headless_mcp.function_index import FunctionIndex, FunctionIndexEntry
-from ida_headless_mcp.lifecycle import BinaryState
-from ida_headless_mcp.session import BinaryRecord, IDABinarySessionManager
+from reverser_belt_mcp.function_index import FunctionIndex, FunctionIndexEntry
+from reverser_belt_mcp.lifecycle import BinaryState
+from reverser_belt_mcp.session import BinaryRecord, IDABinarySessionManager
 
 
 def test_capa_scan_success():
@@ -107,7 +107,7 @@ def test_capa_scan_success():
         }
     ]
 
-    with patch("ida_headless_mcp.capa_rules._load_rules", return_value=mock_rules):
+    with patch("reverser_belt_mcp.capa_rules._load_rules", return_value=mock_rules):
         result = mgr.capa_scan(binary_id)
 
     assert result["binary_id"] == binary_id
@@ -203,7 +203,7 @@ def test_classify_behavior_success():
         "process_create": ["CreateProcessW", "WinExec"]
     }
 
-    with patch("ida_headless_mcp.api_tracer._load_categories", return_value=mock_categories):
+    with patch("reverser_belt_mcp.api_tracer._load_categories", return_value=mock_categories):
         result = mgr.classify_behavior(binary_id)
 
     assert result["binary_id"] == binary_id
@@ -305,7 +305,7 @@ def test_resolve_api_hashes_success():
         ]
     }
 
-    with patch("ida_headless_mcp.api_hashes.resolve_api_hashes", return_value=mock_resolved):
+    with patch("reverser_belt_mcp.api_hashes.resolve_api_hashes", return_value=mock_resolved):
         result = mgr.resolve_api_hashes(binary_id)
 
     assert result["binary_id"] == binary_id
@@ -319,7 +319,7 @@ def test_detect_crypto_primitives_success():
     import json
 
     # 1. Test the detection module directly
-    from ida_headless_mcp.detection import detect_crypto_primitives
+    from reverser_belt_mcp.detection import detect_crypto_primitives
 
     # Prepare input data
     data_bytes = [
@@ -558,7 +558,7 @@ def test_detect_anti_analysis_success():
                 {"address": "0x4010", "section": ".rdata", "encoding": "ascii", "length": 6, "value": "vmware"}, # Anti-VM string
             ]
 
-    with patch("ida_headless_mcp.session_detection.PEReader", MockPEReader):
+    with patch("reverser_belt_mcp.session_detection.PEReader", MockPEReader):
         result = mgr.detect_anti_analysis(binary_id)
 
     assert result["binary_id"] == binary_id
@@ -643,7 +643,7 @@ def test_classify_strings_success():
                 {"address": "0x4050", "section": ".rdata", "encoding": "ascii", "length": 45, "value": "aGVsbG8gd29ybGQgZnJvbSBtZXRhY29kZXIgYmFzZTY0IHN0cmluZw=="},
             ]
 
-    with patch("ida_headless_mcp.session_detection.PEReader", MockPEReader):
+    with patch("reverser_belt_mcp.session_detection.PEReader", MockPEReader):
         result = mgr.classify_strings(binary_id, limit=10)
 
     assert result["binary_id"] == binary_id

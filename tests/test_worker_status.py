@@ -12,9 +12,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_headless_mcp import server
-from ida_headless_mcp import kuna_backend
-from ida_headless_mcp.lifecycle import LifecycleManager, BinaryLifecycle, BinaryState
+from reverser_belt_mcp import server
+from reverser_belt_mcp import kuna_backend
+from reverser_belt_mcp.lifecycle import LifecycleManager, BinaryLifecycle, BinaryState
 
 
 @pytest.fixture

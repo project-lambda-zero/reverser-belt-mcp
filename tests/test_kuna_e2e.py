@@ -33,10 +33,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_headless_mcp import binary_worker, server
-from ida_headless_mcp.cache_generator import generate_cache
-from ida_headless_mcp.kuna_backend import KunaCLI
-from ida_headless_mcp.lifecycle import LifecycleManager
+from reverser_belt_mcp import binary_worker, server
+from reverser_belt_mcp.cache_generator import generate_cache
+from reverser_belt_mcp.kuna_backend import KunaCLI
+from reverser_belt_mcp.lifecycle import LifecycleManager
 
 FIXTURE = Path(__file__).resolve().parents[1] / "test_binaries" / "test_crypto.exe"
 

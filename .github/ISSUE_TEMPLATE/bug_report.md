@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a defect in ida-headless-mcp
+about: Report a defect in reverser-belt-mcp
 title: ''
 labels: bug
 assignees: ''
@@ -25,7 +25,7 @@ reproducer when possible. Mask anything proprietary.
 
 ## Environment
 
-- ida-headless-mcp commit SHA or version (`git log -1 --format='%h %s'`)
+- reverser-belt-mcp commit SHA or version (`git log -1 --format='%h %s'`)
 - IDA Pro version (Hex-Rays plugin generation)
 - Python version (`python --version`)
 - OS and version

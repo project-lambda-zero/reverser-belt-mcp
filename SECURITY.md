@@ -1,6 +1,6 @@
 # Security Policy
 
-`ida-headless-mcp` is a batch-oriented MCP server that drives IDA Pro
+`reverser-belt-mcp` is a batch-oriented MCP server that drives IDA Pro
 headless against analyst-supplied binaries. The server is designed to run
 on a localhost or trusted-network interface; exposing it to untrusted
 input means handing a binary-analysis automation surface to that input.
@@ -16,7 +16,7 @@ input means handing a binary-analysis automation surface to that input.
 
 **Preferred channel: GitHub Security Advisories.**
 File a private advisory at
-[github.com/echel0nn/ida-headless-mcp-exp/security/advisories/new](https://github.com/echel0nn/ida-headless-mcp-exp/security/advisories/new).
+[github.com/echel0nn/reverser-belt-mcp/security/advisories/new](https://github.com/echel0nn/reverser-belt-mcp/security/advisories/new).
 
 **Alternative:** open a GitHub issue labeled `security:private` with
 minimal detail and we will follow up by email for full context.
@@ -38,7 +38,7 @@ minimal detail and we will follow up by email for full context.
 
 **In scope:**
 
-- The MCP server itself (`src/ida_headless_mcp/`)
+- The MCP server itself (`src/reverser_belt_mcp/`)
 - The HTTP API surface (`http_api.py`)
 - The deobfuscation engine and pattern matchers
 - The bundled scripts and `run.sh`

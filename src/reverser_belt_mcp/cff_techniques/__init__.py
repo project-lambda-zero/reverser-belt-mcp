@@ -9,7 +9,7 @@ Public surface:
       ``load_state_var_detectors``, ``load_signatures``.
 
 The loader functions defer their imports of the sibling implementation
-modules so that ``from ida_headless_mcp.cff_techniques import *`` succeeds
+modules so that ``from reverser_belt_mcp.cff_techniques import *`` succeeds
 even when those modules have not been written yet. Each implementation
 module is expected to expose an ``ALL_<KIND>`` list of instances.
 """

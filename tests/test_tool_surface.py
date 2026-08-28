@@ -23,8 +23,8 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_headless_mcp import server
-from ida_headless_mcp.http_api import create_app
+from reverser_belt_mcp import server
+from reverser_belt_mcp.http_api import create_app
 
 # Frozen contract: the complete MCP tool surface consumed by AILA. Editing this
 # set is an intentional API change and must be paired with an updated consumer.

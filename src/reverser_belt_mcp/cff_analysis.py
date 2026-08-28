@@ -2,7 +2,7 @@
 
 Public helpers: ``disassemble_function``, ``detect_cff``, ``deflat_function``,
 ``emulate_concrete``. Pattern detectors live in
-:mod:`ida_headless_mcp.cff_techniques`; this module is the only consumer.
+:mod:`reverser_belt_mcp.cff_techniques`; this module is the only consumer.
 
 The whole ``.text`` section is fed to miasm because CFF inflates a single
 function across thousands of bytes; ``dontdis_retcall=False`` is required
@@ -10,7 +10,7 @@ so the disassembler does not abort at the dispatcher's tail call.
 
 Low-level mechanics (PE parsing, ``BlockInfo`` extraction, dispatcher
 chain aggregation, candidate selection, handler classification) live in
-:mod:`ida_headless_mcp.cff_helpers` to keep this file under the LOC cap.
+:mod:`reverser_belt_mcp.cff_helpers` to keep this file under the LOC cap.
 """
 from __future__ import annotations
 

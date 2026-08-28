@@ -1,5 +1,5 @@
 #!/bin/bash
-# ida-headless-mcp server launcher
+# reverser-belt-mcp server launcher
 # Starts the MCP server in stdio mode
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -16,4 +16,4 @@ export IDA_HEADLESS_MCP_CACHE_DIR="${IDA_HEADLESS_MCP_CACHE_DIR:-$SCRIPT_DIR/cac
 export IDA_HEADLESS_MCP_MAX_CONCURRENT_IDA="${IDA_HEADLESS_MCP_MAX_CONCURRENT_IDA:-2}"
 export IDA_HEADLESS_MCP_BINBIT_PATH="${IDA_HEADLESS_MCP_BINBIT_PATH:-$SCRIPT_DIR/tools/binbit}"
 
-exec python -m ida_headless_mcp.server "$@"
+exec python -m reverser_belt_mcp.server "$@"

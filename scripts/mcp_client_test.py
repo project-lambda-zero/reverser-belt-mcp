@@ -23,7 +23,7 @@ class MCPClient:
     def __init__(self):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "ida_headless_mcp.server"],
+            [sys.executable, "-m", "reverser_belt_mcp.server"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

@@ -11,10 +11,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_headless_mcp.cache_generator import generate_cache
-from ida_headless_mcp.cache_reader import CacheReader
-from ida_headless_mcp.kuna_backend import KunaCLI
-from ida_headless_mcp.lief_backend import LiefBackend
+from reverser_belt_mcp.cache_generator import generate_cache
+from reverser_belt_mcp.cache_reader import CacheReader
+from reverser_belt_mcp.kuna_backend import KunaCLI
+from reverser_belt_mcp.lief_backend import LiefBackend
 
 
 @pytest.fixture
@@ -67,7 +67,7 @@ def test_generate_cache_success(_mock_is_file, custom_tmp_dir):
     ]
 
     # Mock PEReader to prevent file access / fallback logic
-    with patch("ida_headless_mcp.function_index.PEReader") as mock_pe_reader_class:
+    with patch("reverser_belt_mcp.function_index.PEReader") as mock_pe_reader_class:
         mock_pe = MagicMock()
         mock_pe.iter_strings.return_value = []
         mock_pe_reader_class.return_value = mock_pe
@@ -150,7 +150,7 @@ def test_generate_cache_with_errors(_mock_is_file, custom_tmp_dir):
     lief_backend.get_imports.return_value = []
     lief_backend.get_segments.return_value = []
 
-    with patch("ida_headless_mcp.function_index.PEReader") as mock_pe_reader_class:
+    with patch("reverser_belt_mcp.function_index.PEReader") as mock_pe_reader_class:
         mock_pe = MagicMock()
         mock_pe.iter_strings.return_value = []
         mock_pe_reader_class.return_value = mock_pe
@@ -205,7 +205,7 @@ def test_generate_cache_function_error_recovery(_mock_is_file, custom_tmp_dir):
     lief_backend.get_imports.return_value = []
     lief_backend.get_segments.return_value = []
 
-    with patch("ida_headless_mcp.function_index.PEReader") as mock_pe_reader_class:
+    with patch("reverser_belt_mcp.function_index.PEReader") as mock_pe_reader_class:
         mock_pe = MagicMock()
         mock_pe.iter_strings.return_value = []
         mock_pe_reader_class.return_value = mock_pe

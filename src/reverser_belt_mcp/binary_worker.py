@@ -7,7 +7,7 @@ results to the shared cache directory.
 The MCP server NEVER imports idalib. Only workers do.
 
 Usage:
-    python -m ida_headless_mcp.binary_worker \\
+    python -m reverser_belt_mcp.binary_worker \\
         --sha256 <hash> --cache-dir <path> --idle-timeout 900
 """
 from __future__ import annotations
@@ -124,8 +124,8 @@ def run_worker(sha256: str, cache_dir: Path, idle_timeout: int = 900) -> None:
     if str(src_dir) not in sys.path:
         sys.path.insert(0, str(src_dir))
 
-    from ida_headless_mcp.kuna_backend import KunaCLI
-    from ida_headless_mcp.lief_backend import LiefBackend
+    from reverser_belt_mcp.kuna_backend import KunaCLI
+    from reverser_belt_mcp.lief_backend import LiefBackend
 
     try:
         kuna_cli = KunaCLI()
@@ -145,7 +145,7 @@ def run_worker(sha256: str, cache_dir: Path, idle_timeout: int = 900) -> None:
         _current_phase = 'building_index'
         print('[worker] building index and cache...', file=sys.stderr, flush=True)
         try:
-            from ida_headless_mcp.cache_generator import generate_cache
+            from reverser_belt_mcp.cache_generator import generate_cache
             generate_cache(binary_path, cache_dir, sha256, kuna_cli, lief_backend)
             print('[worker] index and cache generated successfully', file=sys.stderr, flush=True)
         except Exception as exc:
@@ -178,7 +178,7 @@ def run_worker(sha256: str, cache_dir: Path, idle_timeout: int = 900) -> None:
     write_results_dir.mkdir(parents=True, exist_ok=True)
     write_queue_path = sha_dir / "write_queue.jsonl"
 
-    from ida_headless_mcp.mutations import Generation
+    from reverser_belt_mcp.mutations import Generation
 
     gen = Generation(sha_dir)
     last_activity = time.monotonic()
@@ -316,7 +316,7 @@ def _handle_decompile(req, decompile_dir, current_gen):
         name = func_entry.get("name", f"sub_{ea:x}") if func_entry else f"sub_{ea:x}"
         size_bytes = func_entry.get("size_bytes", 0) if func_entry else 0
 
-        from ida_headless_mcp.kuna_backend import KunaCLI
+        from reverser_belt_mcp.kuna_backend import KunaCLI
         kuna = KunaCLI()
         pseudocode = kuna.decompile_function(binary_path, ea)
 
@@ -409,7 +409,7 @@ def _handle_tool(req, sha_dir, results_dir, current_gen):
 
     mgr = _build_session_stub(sha_dir)
     try:
-        from ida_headless_mcp.worker import _dispatch
+        from reverser_belt_mcp.worker import _dispatch
         result = _dispatch(mgr, req_type, params)
         if isinstance(result, dict):
             result["generation"] = current_gen
@@ -451,10 +451,10 @@ def _build_session_stub(sha_dir: Path):
     session methods to work. The binary is already loaded in this process,
     so the lifecycle stub always reports INDEXED state.
     """
-    from ida_headless_mcp.config import load_settings
-    from ida_headless_mcp.function_index import FunctionIndex
-    from ida_headless_mcp.lifecycle import BinaryLifecycle, BinaryState
-    from ida_headless_mcp.session import BinaryRecord, IDABinarySessionManager
+    from reverser_belt_mcp.config import load_settings
+    from reverser_belt_mcp.function_index import FunctionIndex
+    from reverser_belt_mcp.lifecycle import BinaryLifecycle, BinaryState
+    from reverser_belt_mcp.session import BinaryRecord, IDABinarySessionManager
 
     settings = load_settings()
     sha = sha_dir.name
@@ -480,7 +480,7 @@ def _build_session_stub(sha_dir: Path):
     # Build section list from LIEF segments
     sections = []
     try:
-        from ida_headless_mcp.lief_backend import LiefBackend
+        from reverser_belt_mcp.lief_backend import LiefBackend
         lief_backend = LiefBackend()
         lief_segs = lief_backend.get_segments(binary_path)
         for seg in lief_segs:
@@ -499,7 +499,7 @@ def _build_session_stub(sha_dir: Path):
     # Build mitigations from PE headers if available
     mitigations = {}
     try:
-        from ida_headless_mcp.lief_backend import LiefBackend
+        from reverser_belt_mcp.lief_backend import LiefBackend
         lief_backend = LiefBackend()
         mitigations = lief_backend.get_mitigations(binary_path)
         # Add has_entry by checking if entry points exist in lief
@@ -551,9 +551,9 @@ def _build_session_stub(sha_dir: Path):
     if index_path.exists():
         mgr._indices[binary_id] = FunctionIndex.load(index_path)
     else:
-        from ida_headless_mcp.function_index import build_function_index_from_kuna
-        from ida_headless_mcp.kuna_backend import KunaCLI
-        from ida_headless_mcp.lief_backend import LiefBackend
+        from reverser_belt_mcp.function_index import build_function_index_from_kuna
+        from reverser_belt_mcp.kuna_backend import KunaCLI
+        from reverser_belt_mcp.lief_backend import LiefBackend
         try:
             kuna_cli = KunaCLI()
             lief_backend = LiefBackend()

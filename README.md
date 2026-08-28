@@ -41,8 +41,8 @@ The architecture difference:
 ## Quick Start
 
 ```bash
-git clone https://github.com/echel0nn/ida-headless-mcp-exp
-cd ida-headless-mcp-exp
+git clone https://github.com/echel0nn/reverser-belt-mcp
+cd reverser-belt-mcp
 pip install -e .
 
 # Build kuna separately (Rust toolchain required)
@@ -55,13 +55,13 @@ MCP config:
 
 ```json
 {
-  "ida-headless-mcp": {
+  "reverser-belt-mcp": {
     "command": "python",
-    "args": ["-m", "ida_headless_mcp.server"],
+    "args": ["-m", "reverser_belt_mcp.server"],
     "env": {
-      "PYTHONPATH": "/path/to/ida-headless-mcp-exp/src",
+      "PYTHONPATH": "/path/to/reverser-belt-mcp/src",
       "KUNA_BIN": "/path/to/kuna.exe",
-      "IDA_HEADLESS_MCP_CACHE_DIR": "/path/to/ida-headless-mcp-exp/cache"
+      "IDA_HEADLESS_MCP_CACHE_DIR": "/path/to/reverser-belt-mcp/cache"
     }
   }
 }
@@ -70,7 +70,7 @@ MCP config:
 For the HTTP transport (used by AILA and any long-lived integration that needs to survive client disconnects):
 
 ```bash
-IDA_HEADLESS_MCP_TRANSPORT=http python -m ida_headless_mcp.server
+IDA_HEADLESS_MCP_TRANSPORT=http python -m reverser_belt_mcp.server
 # Listens on http://127.0.0.1:18821 (env IDA_HEADLESS_HTTP_PORT, host IDA_HEADLESS_HTTP_HOST)
 # The legacy FastMCP SSE transport is still available on port 18820 via
 # IDA_HEADLESS_MCP_PORT, but AILA and other production integrations should use

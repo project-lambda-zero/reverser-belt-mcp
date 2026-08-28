@@ -1,4 +1,4 @@
-# Agent Guidelines -- ida-headless-mcp
+# Agent Guidelines -- reverser-belt-mcp
 
 ## Who consumes this MCP server
 

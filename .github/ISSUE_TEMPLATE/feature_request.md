@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Propose new functionality for ida-headless-mcp
+about: Propose new functionality for reverser-belt-mcp
 title: ''
 labels: enhancement
 assignees: ''

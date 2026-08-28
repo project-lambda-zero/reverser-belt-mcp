@@ -19,24 +19,24 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_headless_mcp.cff_helpers import _state_threshold
-from ida_headless_mcp.cff_techniques import (
+from reverser_belt_mcp.cff_helpers import _state_threshold
+from reverser_belt_mcp.cff_techniques import (
     BlockInfo,
     OpaquePredicatePattern,
     load_signatures,
 )
-from ida_headless_mcp.cff_techniques.dispatchers import (
+from reverser_belt_mcp.cff_techniques.dispatchers import (
     CmpJeTableDispatcher,
     PushRetDispatcher,
     SubJzChainDispatcher,
     SwitchJumpTableDispatcher,
 )
-from ida_headless_mcp.cff_techniques.opaque_predicates import (
+from reverser_belt_mcp.cff_techniques.opaque_predicates import (
     LcgOpaquePredicate,
     QuadraticOpaquePredicate,
 )
-from ida_headless_mcp.cff_techniques.signatures import match_signature
-from ida_headless_mcp.cff_techniques.state_variables import (
+from reverser_belt_mcp.cff_techniques.signatures import match_signature
+from reverser_belt_mcp.cff_techniques.state_variables import (
     StackAnyOffsetDetector,
 )
 
@@ -432,7 +432,7 @@ _NOTEPAD = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "notepad
 )
 def test_build_iat_map_returns_dict():
     """``build_iat_map`` parses a real PE and returns ``{iat_va: 'DLL!Func'}``."""
-    from ida_headless_mcp.pe_imports import build_iat_map
+    from reverser_belt_mcp.pe_imports import build_iat_map
 
     iat_map = build_iat_map(_NOTEPAD)
     assert isinstance(iat_map, dict)
@@ -445,6 +445,6 @@ def test_build_iat_map_returns_dict():
 
 def test_build_iat_map_missing_path_returns_empty():
     """Missing files surface as an empty mapping, not an exception."""
-    from ida_headless_mcp.pe_imports import build_iat_map
+    from reverser_belt_mcp.pe_imports import build_iat_map
 
     assert build_iat_map(Path("does_not_exist__cff_test__.bin")) == {}

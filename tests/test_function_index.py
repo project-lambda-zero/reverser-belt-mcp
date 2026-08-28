@@ -10,9 +10,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from ida_headless_mcp.function_index import build_function_index_from_kuna, FunctionIndex
-from ida_headless_mcp.kuna_backend import KunaCLI
-from ida_headless_mcp.lief_backend import LiefBackend
+from reverser_belt_mcp.function_index import build_function_index_from_kuna, FunctionIndex
+from reverser_belt_mcp.kuna_backend import KunaCLI
+from reverser_belt_mcp.lief_backend import LiefBackend
 
 
 @patch("pathlib.Path.is_file", return_value=False)
@@ -130,7 +130,7 @@ def test_build_function_index_from_kuna_decompile_relations(mock_is_file):
     ]
 
     # We also mock PEReader to return some string tables
-    with patch("ida_headless_mcp.function_index.PEReader") as mock_pe_reader_class:
+    with patch("reverser_belt_mcp.function_index.PEReader") as mock_pe_reader_class:
         mock_pe = MagicMock()
         mock_pe.iter_strings.return_value = [
             {"address": "0x2020", "section": ".rdata", "encoding": "ascii", "value": "my_address_string"},

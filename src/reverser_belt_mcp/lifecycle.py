@@ -264,7 +264,7 @@ class LifecycleManager:
             # but crashing when spawned from the MCP server (stdin=JSON-RPC pipe).
             proc = subprocess.Popen(
                 [
-                    sys.executable, '-m', 'ida_headless_mcp.binary_worker',
+                    sys.executable, '-m', 'reverser_belt_mcp.binary_worker',
                     '--sha256', lc.sha256,
                     '--cache-dir', str(self.cache_dir),
                 ],

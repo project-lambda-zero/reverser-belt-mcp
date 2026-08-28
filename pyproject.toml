@@ -3,7 +3,7 @@ requires = ["setuptools>=69", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ida-headless-mcp"
+name = "reverser-belt-mcp"
 version = "0.1.0"
 description = "Batch-oriented MCP server for headless binary analysis using the Kuna decompiler and LIEF."
 readme = "README.md"
@@ -23,8 +23,8 @@ dev = [
 ]
 
 [project.scripts]
-ida-headless-mcp = "ida_headless_mcp.server:main"
-ida-headless-http = "ida_headless_mcp.server:main_http"
+reverser-belt-mcp = "reverser_belt_mcp.server:main"
+reverser-belt-http = "reverser_belt_mcp.server:main_http"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

@@ -25,7 +25,7 @@ def _print(msg: str) -> None:
 def _load_backend():
     src_dir = Path(__file__).resolve().parents[1] / "src"
     sys.path.insert(0, str(src_dir))
-    import ida_headless_mcp.kuna_backend as backend
+    import reverser_belt_mcp.kuna_backend as backend
 
     return backend
 

@@ -6,7 +6,7 @@ purpose-built bitvector CDCL solver that's 10-100x faster than Z3
 on typical symbex/vuln-proof workloads.
 
 Usage:
-    from ida_headless_mcp.smt_prover import solve_smtlib
+    from reverser_belt_mcp.smt_prover import solve_smtlib
     result = solve_smtlib("(declare-const x ...) (check-sat)")
     # result = {"result": "sat", "model": {"x": 42}, "time_ms": 4}
 """
