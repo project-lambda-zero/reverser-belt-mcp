@@ -12,7 +12,6 @@ from typing import Any
 
 from ._resolve import _normalize_api_name, _resolve_address
 from .guards import requires
-from .hexrays_analysis import decompile_cfunc, query_ctree_calls
 from .lifecycle import BinaryState
 from .pe_reader import PEReader
 
@@ -598,76 +597,6 @@ class DetectionMixin:
             "libraries": libraries,
         }
 
-    @requires(BinaryState.ACTIVE)
-    def detect_protocol_state_machine(
-        self, binary_id: str, address_or_name: str,
-    ) -> dict[str, Any]:
-        """Detect network protocol state machine patterns."""
-        import ida_funcs
-
-        from .hexrays_analysis import decompile_cfunc
-        from .recovery import detect_protocol_state_machine
-        ea = _resolve_address(address_or_name)
-        func = ida_funcs.get_func(ea)
-        if func is None:
-            raise ValueError(f"No function at {address_or_name!r}")
-        cfunc = decompile_cfunc(func)
-        pseudocode = str(cfunc)
-        # Get callees from index
-        idx = self._indices.get(binary_id)
-        callees: list[str] = []
-        string_refs: list[str] = []
-        if idx:
-            entry = idx.lookup(address_or_name)
-            if entry:
-                callees = entry.get("callees", [])
-                string_refs = entry.get("string_refs", [])
-        result = detect_protocol_state_machine(pseudocode, callees, string_refs)
-
-        # Taint verification: does recv output actually flow to dispatch?
-        if result.get("recv_present") and result.get("has_command_dispatch"):
-            from .hexrays_analysis import trace_ctree_dataflow
-            # Find recv-like sinks and trace their output forward
-            recv_apis = ["recv", "recvfrom", "wsarecv", "winhttpreaddata", "internetreadfile"]
-            for api in recv_apis:
-                if api in {c.lower() for c in callees}:
-                    flow = trace_ctree_dataflow(
-                        cfunc, sink_function=api, sink_argument_index=1,
-                        source_contains=[], max_steps=10,
-                    )
-                    if flow.get("sink_found"):
-                        result["recv_to_dispatch_verified"] = True
-                        result["recv_trace"] = {
-                            "api": api,
-                            "buffer_expr": flow.get("sink_expression"),
-                        }
-                        break
-            else:
-                result["recv_to_dispatch_verified"] = False
-        result["binary_id"] = binary_id
-        result["function"] = address_or_name
-        return result
-
-    @requires(BinaryState.ACTIVE)
-    def detect_obfuscation(self, binary_id: str, address_or_name: str) -> dict[str, Any]:
-        """Detect obfuscation techniques in a function."""
-        import ida_funcs
-
-        from .detection import detect_obfuscation
-        from .hexrays_analysis import decompile_cfunc, get_microcode_text
-
-        ea = _resolve_address(address_or_name)
-        func = ida_funcs.get_func(ea)
-        if func is None:
-            raise ValueError(f"No function at {address_or_name!r}")
-        cfunc = decompile_cfunc(func)
-        pseudocode = str(cfunc)
-        microcode = get_microcode_text(cfunc)
-        result = detect_obfuscation(microcode, pseudocode, cfunc=cfunc)
-        result["binary_id"] = binary_id
-        result["function"] = self._require(binary_id) and address_or_name
-        return result
-
     @requires(BinaryState.INDEXED)
     def detect_crypto_primitives(self, binary_id: str) -> dict[str, Any]:
         """Detect known crypto constants and patterns in the binary."""
@@ -922,81 +851,3 @@ class DetectionMixin:
             "categories": {k: v for k, v in categories.items() if v},
         }
 
-    @requires(BinaryState.ACTIVE)
-    def detect_dynamic_resolution(self, binary_id: str, limit: int = 50) -> dict[str, Any]:
-        """Find GetProcAddress/LoadLibrary calls and extract resolved API names.
-
-        Detects runtime API resolution -- a key malware evasion technique where
-        imports are resolved dynamically to avoid static IAT detection.
-        """
-        index = self._indices[binary_id]
-        import ida_funcs
-
-        # Find functions that call GetProcAddress or LoadLibrary variants
-        resolver_names = {'getprocaddress', 'loadlibrary', 'loadlibraryex',
-                          'getmodulehandle', 'ldrgetprocedureaddress'}
-        candidates = []
-        for e in index.entries:
-            if e.is_thunk or e.is_library:
-                continue
-            callees_norm = {_normalize_api_name(c) for c in e.callees}
-            if callees_norm & resolver_names:
-                candidates.append(e)
-
-        resolved_apis: list[dict[str, Any]] = []
-        loaded_libraries: list[dict[str, Any]] = []
-
-        for entry in candidates[:20]:  # cap to avoid timeout
-            ea = entry.address
-            func = ida_funcs.get_func(ea)
-            if func is None:
-                continue
-            try:
-                cfunc = decompile_cfunc(func)
-            except (RuntimeError, ValueError):
-                continue
-
-            # Query GetProcAddress calls -- arg 1 is the API name
-            gpa = query_ctree_calls(
-                cfunc, target_function='GetProcAddress',
-                argument_index=1, limit=limit,
-            )
-            for match in gpa.get('matches', []):
-                if match['arg_count'] >= 2:
-                    api_name = match['args_preview'][1].strip('"')
-                    resolved_apis.append({
-                        'function': entry.name,
-                        'address': match['address'],
-                        'resolved_api': api_name,
-                        'is_literal': (
-                            match['args_string_literal'][1]
-                            if len(match['args_string_literal']) > 1 else False
-                        ),
-                    })
-
-            # Query LoadLibrary calls -- arg 0 is the DLL name
-            for ll_name in ['LoadLibrary', 'LoadLibraryEx', 'GetModuleHandle']:
-                ll = query_ctree_calls(
-                    cfunc, target_function=ll_name,
-                    argument_index=0, limit=10,
-                )
-                for match in ll.get('matches', []):
-                    if match['arg_count'] >= 1:
-                        dll_name = match['args_preview'][0].strip('"')
-                        loaded_libraries.append({
-                            'function': entry.name,
-                            'address': match['address'],
-                            'library': dll_name,
-                            'is_literal': match['args_string_literal'][0] if match['args_string_literal'] else False,
-                        })
-
-            if len(resolved_apis) >= limit:
-                break
-
-        return {
-            'binary_id': binary_id,
-            'dynamic_resolution_detected': len(resolved_apis) > 0 or len(loaded_libraries) > 0,
-            'resolved_apis': resolved_apis[:limit],
-            'loaded_libraries': loaded_libraries[:limit],
-            'functions_with_resolution': len(candidates),
-        }

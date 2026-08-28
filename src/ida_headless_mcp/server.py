@@ -33,6 +33,10 @@ _SMT_PROOF_UNSUPPORTED_REASON = (
     "Requires Hex-Rays CTree AST for SMT encoding; not available with kuna backend"
 )
 
+_CTREE_UNSUPPORTED_REASON = (
+    "Requires Hex-Rays CTree/microcode analysis; not available with kuna backend"
+)
+
 __all__ = ["create_server", "main", "main_http"]
 
 mcp = FastMCP(
@@ -820,17 +824,7 @@ def search_pattern(binary_id: str, pattern_type: str, name_pattern: str = "", li
     Returns:
         Pattern hits with metadata, or pending status.
     """
-    fe = _fe()
-    sha = fe._sha(binary_id)
-    cached = fe.cache.get_pattern(sha, pattern_type)
-    if cached:
-        cached["binary_id"] = binary_id
-        cached["status"] = "ready"
-        return cached
-    fe.cache.queue_pattern(sha, pattern_type)
-    worker_action = fe.lifecycle.ensure_worker(binary_id)
-    lc = fe.lifecycle.get(binary_id)
-    return fe._pending(binary_id, lc, worker_action)
+    return unsupported_tool_response("search_pattern", _CTREE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -1578,22 +1572,13 @@ def constrained_reachability(
         Feasibility verdict with steps, elapsed time, constraints applied,
         and hooks used.
     """
-    key = f"{address_or_name}_{sink_address}"
-    return _ida_tool(
-        "constrained_reachability",
-        binary_id,
-        key=key,
-        address_or_name=address_or_name,
-        sink_address=sink_address,
-        timeout_seconds=timeout_seconds,
-    )
+    return unsupported_tool_response("constrained_reachability", _CTREE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
 def recover_cfg(binary_id: str, address_or_name: str) -> dict:
     """Recover true control flow from a flattened function via state analysis."""
-    return _ida_tool("recover_cfg", binary_id, key=address_or_name,
-                     address_or_name=address_or_name)
+    return unsupported_tool_response("recover_cfg", _CTREE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -1685,8 +1670,7 @@ def recover_class_hierarchy(binary_id: str) -> dict:
 @mcp.tool()
 def detect_protocol_state_machine(binary_id: str, address_or_name: str) -> dict:
     """Detect network protocol state machine patterns in a function."""
-    return _ida_tool("detect_protocol_state_machine", binary_id, key=address_or_name,
-                     address_or_name=address_or_name)
+    return unsupported_tool_response("detect_protocol_state_machine", _CTREE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -1734,8 +1718,7 @@ def detect_obfuscation(binary_id: str, address_or_name: str) -> dict:
     Returns:
         Detection results with techniques found and confidence level.
     """
-    return _ida_tool("detect_obfuscation", binary_id, key=address_or_name,
-                     address_or_name=address_or_name)
+    return unsupported_tool_response("detect_obfuscation", _CTREE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -1888,7 +1871,7 @@ def detect_dynamic_resolution(binary_id: str, limit: int = 50) -> dict:
     Returns:
         Dynamic resolution sites with resolved API names, or pending status.
     """
-    return _ida_tool("detect_dynamic_resolution", binary_id, limit=limit)
+    return unsupported_tool_response("detect_dynamic_resolution", _CTREE_UNSUPPORTED_REASON)
 
 
 @mcp.tool()

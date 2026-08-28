@@ -8,14 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from ._resolve import _resolve_address
-from .bootstrap import bootstrap_ida
 from .config import Settings
 from .function_index import FunctionIndex, build_function_index
 from .guards import requires
 from .lifecycle import BinaryState, LifecycleManager
 from .session_analysis import AnalysisMixin
 from .session_detection import DetectionMixin
-from .session_proof import ProofMixin
 
 __all__ = ["BinaryRecord", "IDABinarySessionManager"]
 
@@ -52,7 +50,7 @@ class _CacheEntry:
     truncated: bool
 
 
-class IDABinarySessionManager(ProofMixin, AnalysisMixin, DetectionMixin):
+class IDABinarySessionManager(AnalysisMixin, DetectionMixin):
     """Logical multi-binary manager over a single-threaded idalib backend.
 
     IDA 9.0 idalib can have only one database open in the current process at a
@@ -63,15 +61,6 @@ class IDABinarySessionManager(ProofMixin, AnalysisMixin, DetectionMixin):
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self._ida = bootstrap_ida(settings)
-        try:
-            self._ida.enable_console_messages(False)
-        except (AttributeError, RuntimeError):
-            # Best-effort console quietening; the manager works fine if IDA's
-            # console-message API is unavailable in this build. The worker
-            # subprocess (worker.py) is the only place where stdout cleanliness
-            # is load-bearing for JSON-RPC; this in-process manager doesn't share that.
-            pass
         self._records: dict[str, BinaryRecord] = {}
         self._active_binary_id: str | None = None
         self._indices: dict[str, FunctionIndex] = {}
