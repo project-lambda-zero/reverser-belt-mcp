@@ -29,6 +29,10 @@ _MICROCODE_UNSUPPORTED_REASON = (
     "Requires Hex-Rays microcode engine; not available with kuna backend"
 )
 
+_SMT_PROOF_UNSUPPORTED_REASON = (
+    "Requires Hex-Rays CTree AST for SMT encoding; not available with kuna backend"
+)
+
 __all__ = ["create_server", "main", "main_http"]
 
 mcp = FastMCP(
@@ -1695,27 +1699,25 @@ def prove_bounds_sufficient(
     UNSAT = gates prevent ALL bad inputs (proven safe).
     SAT = dangerous value possible despite gates (with witness).
     """
-    key = f"{address_or_name}_{sink_function}_{sink_argument_index}_bounds"
-    return _ida_tool("prove_bounds_sufficient", binary_id, key=key,
-                     address_or_name=address_or_name,
-                     sink_function=sink_function,
-                     sink_argument_index=sink_argument_index)
+    return unsupported_tool_response(
+        "prove_bounds_sufficient", _SMT_PROOF_UNSUPPORTED_REASON
+    )
 
 
 @mcp.tool()
 def prove_predicate_opaque(binary_id: str, address_or_name: str, condition_address: str) -> dict:
     """Prove whether a branch condition is opaque (always true/false)."""
-    key = f"{address_or_name}_opaque"
-    return _ida_tool("prove_predicate_opaque", binary_id, key=key,
-                     address_or_name=address_or_name, condition_address=condition_address)
+    return unsupported_tool_response(
+        "prove_predicate_opaque", _SMT_PROOF_UNSUPPORTED_REASON
+    )
 
 
 @mcp.tool()
 def prove_equivalence(binary_id: str, expr_a: str, expr_b: str, address_or_name: str) -> dict:
     """Prove two expressions equivalent for all inputs via SMT."""
-    key = f"{address_or_name}_equiv"
-    return _ida_tool("prove_equivalence", binary_id, key=key,
-                     address_or_name=address_or_name, expr_a=expr_a, expr_b=expr_b)
+    return unsupported_tool_response(
+        "prove_equivalence", _SMT_PROOF_UNSUPPORTED_REASON
+    )
 
 
 @mcp.tool()
@@ -1778,15 +1780,7 @@ def prove_overflow(
     Returns:
         Proof result with feasibility, witness, and verdict.
     """
-    key = f"{address_or_name}_{sink_function}_{sink_argument_index}_proof"
-    return _ida_tool(
-        "prove_overflow",
-        binary_id,
-        key=key,
-        address_or_name=address_or_name,
-        sink_function=sink_function,
-        sink_argument_index=sink_argument_index,
-    )
+    return unsupported_tool_response("prove_overflow", _SMT_PROOF_UNSUPPORTED_REASON)
 
 
 @mcp.tool()
@@ -1818,14 +1812,8 @@ def assess_exploitability(
         Assessment with source_type, arithmetic_chain, validation_gates,
         and exploitability verdict.
     """
-    key = f"{address_or_name}_{sink_function}_{sink_argument_index}"
-    return _ida_tool(
-        "assess_exploitability",
-        binary_id,
-        key=key,
-        address_or_name=address_or_name,
-        sink_function=sink_function,
-        sink_argument_index=sink_argument_index,
+    return unsupported_tool_response(
+        "assess_exploitability", _SMT_PROOF_UNSUPPORTED_REASON
     )
 
 
