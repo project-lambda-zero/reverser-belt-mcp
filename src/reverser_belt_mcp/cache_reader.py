@@ -10,11 +10,26 @@ is the only communication channel.
 from __future__ import annotations
 
 import json
+import re
 import threading
 from pathlib import Path
 from typing import Any
 
-__all__ = ["CacheReader"]
+__all__ = ["CacheReader", "safe_result_key"]
+
+# Windows forbids \ / : * ? " < > | in filenames; a tool result key is
+# embedded verbatim in the cache filename, so any key carrying one of
+# those (e.g. the "a|b|c" composite keys) would make the background
+# writer's os.replace raise OSError and the result would never land,
+# leaving the poll loop pending forever. Collapse every character that
+# is not filename-safe to an underscore. MUST stay identical in the
+# writer (server_task) and this reader or the two paths desync.
+_ILLEGAL_KEY_CHARS = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def safe_result_key(key: str) -> str:
+    """Return a filesystem-safe form of a tool result cache key."""
+    return _ILLEGAL_KEY_CHARS.sub("_", key)
 
 
 class CacheReader:
@@ -137,7 +152,7 @@ class CacheReader:
 
     def get_result(self, sha256: str, tool_name: str, key: str = "") -> dict[str, Any] | None:
         """Read a cached tool result."""
-        safe_key = key.replace("/", "_").replace("\\", "_").replace(":", "_")
+        safe_key = safe_result_key(key)
         filename = f"{tool_name}_{safe_key}.json" if safe_key else f"{tool_name}.json"
         path = self.cache_dir / sha256 / "results" / filename
         if not path.exists():
