@@ -77,7 +77,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="Reverser Belt MCP -- HTTP API",
         description="HTTP transport mirroring the MCP stdio tool surface.",
-        version="0.1.0",
+        version="0.1.1",
         lifespan=_lifespan,
     )
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reverser-belt-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Batch-oriented MCP server for headless binary analysis using the Kuna decompiler and LIEF."
 readme = "README.md"
 requires-python = ">=3.11"
