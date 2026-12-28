@@ -134,7 +134,7 @@ class DetectionMixin:
         import re
 
         from .api_hashes import resolve_api_hashes
-        from .function_index import _strip_c_comments_and_strings
+        from .detection import _strip_c_comments_and_strings
 
         hash_candidates: list[int] = []
         idx = self._indices.get(binary_id)

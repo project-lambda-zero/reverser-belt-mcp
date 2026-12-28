@@ -21,31 +21,11 @@ from typing import Any
 
 _log = logging.getLogger(__name__)
 
-# Compatibility shim: miasm.core.cpu (versions <= 0.1.4) imports
-# ``pyparsing.operatorPrecedence`` at module load. pyparsing 3.0
-# removed that camelCase alias in favor of ``infixNotation``. On a
-# fresh Python 3.13 install with pyparsing >= 3.0.0 the miasm import
-# raises ``AttributeError: module 'pyparsing' has no attribute
-# 'operatorPrecedence'`` -- bare ``Internal Server Error`` from
-# FastAPI, no JSON envelope, agent sees an opaque failure.
-#
-# The shim aliases the new name back to the old before miasm imports
-# fire. Idempotent + safe across pyparsing versions: if
-# ``operatorPrecedence`` already exists, the assignment is a no-op;
-# if ``infixNotation`` is missing too (very old pyparsing), the
-# shim does nothing and miasm imports normally.
-try:
-    import pyparsing as _pp
-    if not hasattr(_pp, "operatorPrecedence") and hasattr(_pp, "infixNotation"):
-        _pp.operatorPrecedence = _pp.infixNotation
-        _log.info(
-            "miasm_tools: shimmed pyparsing.operatorPrecedence -> "
-            "infixNotation for miasm compatibility",
-        )
-except ImportError:
-    # pyparsing missing -- miasm imports will fail on their own with
-    # a clean ImportError, caught by the per-tool try/except below.
-    pass
+# miasm.core.cpu references pyparsing.operatorPrecedence at import, which
+# pyparsing 3.0 removed. The shared shim aliases it back before any miasm
+# import fires. Importing it here covers the miasm-tools entry path; the
+# same module is imported by cff_analysis for the CFF entry path.
+from . import _miasm_compat  # noqa: E402,F401
 
 __all__ = [
     "miasm_disassemble",

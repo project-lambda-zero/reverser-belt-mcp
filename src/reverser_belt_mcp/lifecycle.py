@@ -22,6 +22,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+# Detach worker subprocesses from the server's console + process group on
+# Windows. start_hidden.ps1 gives the HTTP server its own hidden console; a
+# worker spawned without these flags inherits that console and joins the
+# server's process group. A CTRL_C_EVENT delivered to that group on console
+# teardown then reaches BOTH -- the server takes a clean uvicorn shutdown and
+# the worker dies with a KeyboardInterrupt mid-disassembly, so a routine index
+# build kills the server. A new process group with no console window isolates
+# the worker; TerminateProcess-based reaping (proc.terminate/kill) is
+# unaffected by the group boundary.
+_WORKER_CREATIONFLAGS = 0
+if sys.platform == "win32":
+    _WORKER_CREATIONFLAGS = (
+        subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    )
+
 __all__ = ["BinaryState", "BinaryLifecycle", "LifecycleManager"]
 
 ARBITER_TICK = 2.0       # seconds between supervisor ticks
@@ -269,6 +284,7 @@ class LifecycleManager:
                 stdout=subprocess.DEVNULL,
                 cwd=src_dir,
                 env=env,
+                creationflags=_WORKER_CREATIONFLAGS,
             )
             # Register under lock -- Popen already finished (non-blocking)
             with self._state_lock:

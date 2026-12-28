@@ -273,20 +273,24 @@ class KunaCLI:
         env["KUNA_SPECS"] = str(self.specs_dir)
         return env
 
-    def functions(self, binary_path: str | Path) -> dict[str, Any]:
+    def functions(self, binary_path: str | Path, *, timeout: int = 30) -> dict[str, Any]:
         """Get the function inventory of a binary.
 
-        Runs `kuna functions <binary_path> --json` and parses the output.
+        Runs `kuna functions <binary_path> --json` and parses the output. This
+        is the cheap discovery pass (address + name for every function); it
+        returns in seconds even for multi-thousand-function images, unlike a
+        whole-binary ``decompile-all``.
 
         Args:
             binary_path: Path to the target binary.
+            timeout: Subprocess execution timeout in seconds.
 
         Returns:
             dict: The parsed JSON dictionary containing the function list.
 
         Raises:
             FileNotFoundError: If the target binary or the kuna binary cannot be found.
-            subprocess.TimeoutExpired: If the command execution exceeds 30 seconds.
+            subprocess.TimeoutExpired: If the command execution exceeds ``timeout`` seconds.
             subprocess.CalledProcessError: If the kuna process returns a non-zero exit code.
             json.JSONDecodeError: If the command output is not valid JSON.
         """
@@ -305,7 +309,7 @@ class KunaCLI:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=30,
+            timeout=timeout,
             check=True,
             stdin=subprocess.DEVNULL,
             env=self._subprocess_env(),

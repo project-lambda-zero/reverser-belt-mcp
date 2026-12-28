@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time as _time
@@ -21,22 +22,9 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from .cache_reader import CacheReader
+from .cache_reader import CacheReader, safe_result_key
 from .config import load_settings
 from .lifecycle import BinaryState, LifecycleManager
-from .unsupported import unsupported_tool_response
-
-_MICROCODE_UNSUPPORTED_REASON = (
-    "Requires a microcode-level IR engine; not available with kuna backend"
-)
-
-_SMT_PROOF_UNSUPPORTED_REASON = (
-    "Requires a typed decompiler AST for SMT encoding; not available with kuna backend"
-)
-
-_CTREE_UNSUPPORTED_REASON = (
-    "Requires typed-AST or microcode analysis; not available with kuna backend"
-)
 
 __all__ = ["create_server", "main", "main_http"]
 
@@ -286,7 +274,7 @@ class _Frontend:
                 return {'binary_id': binary_id, 'status': 'pending',
                         'message': 'Computation in progress.'}
             self._server_inflight[task_key] = True
-        safe_key = key.replace('/', '_').replace('\\', '_').replace(':', '_')
+        safe_key = safe_result_key(key)
         filename = f'{tool_name}_{safe_key}.json' if safe_key else f'{tool_name}.json'
         result_dir = self.settings.cache_dir / sha / 'results'
         result_dir.mkdir(parents=True, exist_ok=True)
@@ -678,6 +666,92 @@ def worker_status() -> dict:
 # ======================================================================
 
 
+def _load_pseudocode(fe: _Frontend, binary_id: str, address_or_name: str):
+    """Fetch cached pseudocode text for a single function.
+
+    Returns ``(pseudocode, None)`` when the decompile is ready, or
+    ``(None, pending_response)`` when it has been queued and the caller
+    should return the pending envelope and retry later.
+    """
+    sha = fe._sha(binary_id)
+    cached = fe.cache.get_decompile(sha, address_or_name)
+    if cached:
+        pseudo = cached.get("pseudocode")
+        if pseudo and pseudo != "None":
+            return pseudo, None
+    fe.cache.queue_decompile(sha, address_or_name)
+    worker_action = fe.lifecycle.ensure_worker(binary_id)
+    lc = fe.lifecycle.get(binary_id)
+    return None, fe._pending(binary_id, lc, worker_action)
+
+
+def _resolve_va(fe: _Frontend, sha: str, address_or_name: str) -> int | None:
+    """Resolve an address (0x...) or a function name to an integer VA."""
+    s = (address_or_name or "").strip()
+    if s.lower().startswith("0x"):
+        try:
+            return int(s, 16)
+        except ValueError:
+            return None
+    resolved = fe.cache._resolve_name(sha, s)
+    if resolved:
+        try:
+            return int(resolved, 16)
+        except ValueError:
+            return None
+    return None
+
+
+_IF_CONDITION_RE = re.compile(r"\bif\s*\(")
+
+
+def _extract_if_conditions(text: str) -> list[str]:
+    """Return the parenthesized condition text of every ``if (...)`` in ``text``."""
+    out: list[str] = []
+    for m in _IF_CONDITION_RE.finditer(text):
+        i = m.end() - 1  # index of the opening paren
+        depth = 0
+        j = i
+        n = len(text)
+        while j < n:
+            ch = text[j]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    cond = text[i + 1:j].strip()
+                    if cond:
+                        out.append(cond)
+                    break
+            j += 1
+    seen: list[str] = []
+    for c in out:
+        if c not in seen:
+            seen.append(c)
+    return seen[:200]
+
+
+_EXPR_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+_SMT_BUILTINS = {
+    "BitVec", "declare", "const", "assert", "check", "sat", "bvadd", "bvsub",
+    "bvmul", "bvxor", "bvand", "bvor", "bvnot", "bvneg", "bvurem", "bvsgt",
+    "bvsge", "bvslt", "bvsle", "distinct",
+}
+
+
+def _extract_expr_vars(expr: str, keywords: frozenset[str] | set[str],
+                       types: frozenset[str] | set[str]) -> list[str]:
+    """Extract free variable identifiers from a C-like expression for SMT."""
+    out: list[str] = []
+    for tok in _EXPR_IDENT_RE.findall(expr or ""):
+        if tok in keywords or tok in types or tok in _SMT_BUILTINS:
+            continue
+        if tok not in out:
+            out.append(tok)
+    return out
+
+
 @mcp.tool()
 def decompile(binary_id: str, address_or_name: str, max_lines: int = 500) -> dict:
     """Decompile a function by address or name.
@@ -824,7 +898,43 @@ def search_pattern(binary_id: str, pattern_type: str, name_pattern: str = "", li
     Returns:
         Pattern hits with metadata, or pending status.
     """
-    return unsupported_tool_response("search_pattern", _CTREE_UNSUPPORTED_REASON)
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    index = fe.cache.get_index(sha)
+    if not index:
+        worker_action = fe.lifecycle.ensure_worker(binary_id)
+        lc = fe.lifecycle.get(binary_id)
+        return fe._pending(binary_id, lc, worker_action)
+    from .pseudocode_tools import _ALL_KINDS
+    from .pseudocode_tools import search_pattern as _scan
+    name_filter = name_pattern.lower()
+    functions: list[dict[str, Any]] = []
+    for entry in index:
+        name = entry.get("name", "")
+        if name_filter and name_filter not in name.lower():
+            continue
+        addr = entry.get("address", "")
+        dec = fe.cache.get_decompile(sha, addr)
+        code = (dec or {}).get("pseudocode")
+        if not code or code == "None":
+            continue
+        functions.append({"name": name, "address": addr, "pseudocode": code})
+    kinds = None if pattern_type in ("", "all", "*") else [pattern_type]
+    result = _scan(functions, kinds)
+    matches = result.get("matches", [])
+    result["matches"] = matches[:limit]
+    result["total"] = len(matches)
+    result["returned"] = len(result["matches"])
+    result["functions_scanned"] = len(functions)
+    result["functions_total"] = len(index)
+    result["available_kinds"] = list(_ALL_KINDS)
+    result["coverage_note"] = (
+        "Scanned decompiled functions only; run batch_decompile for full coverage."
+        if len(functions) < len(index) else "All indexed functions were decompiled."
+    )
+    result["binary_id"] = binary_id
+    result["status"] = "ready"
+    return result
 
 
 @mcp.tool()
@@ -1219,7 +1329,17 @@ def stack_frame(binary_id: str, address_or_name: str) -> dict:
     Returns:
         Stack frame sizes and locals layout, or pending status.
     """
-    return _worker_tool("stack_frame", binary_id, key=address_or_name, address_or_name=address_or_name)
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    va = _resolve_va(fe, sha, address_or_name)
+    if va is None:
+        return {"binary_id": binary_id, "status": "error",
+                "error": f"Cannot resolve function: {address_or_name}"}
+    pe_path = fe._workspace_binary(sha)
+    def _compute(p=pe_path, a=va):
+        from .miasm_analysis_tools import stack_frame as _fn
+        return _fn(p, a)
+    return _server_tool("stack_frame", binary_id, address_or_name, _compute)
 
 
 @mcp.tool()
@@ -1407,7 +1527,22 @@ def query_ctree(
     Returns:
         Structured unsupported envelope; the kuna backend has no CTree.
     """
-    return unsupported_tool_response("query_ctree", _MICROCODE_UNSUPPORTED_REASON)
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    va = _resolve_va(fe, sha, address_or_name)
+    if va is None:
+        return {"binary_id": binary_id, "status": "error",
+                "error": f"Cannot resolve function: {address_or_name}"}
+    pe_path = fe._workspace_binary(sha)
+
+    def _compute(p=pe_path, a=va):
+        from .angr_analysis import query_ctree as _fn
+        return _fn(p, a, target_function=target_function,
+                   argument_index=argument_index,
+                   contains_operation=contains_operation,
+                   operand_type_is=operand_type_is, limit=limit)
+    key = f"{address_or_name}|{target_function}|{argument_index}|{contains_operation}|{operand_type_is}|{limit}"
+    return _server_tool("query_ctree", binary_id, key, _compute)
 
 
 @mcp.tool()
@@ -1417,12 +1552,25 @@ def get_microcode(binary_id: str, address_or_name: str, maturity: str = "current
     Args:
         binary_id: Opaque handle from open_binary.
         address_or_name: Function address (0x...) or name.
-        maturity: Microcode maturity level (e.g., 'current').
+        maturity: Accepted for API compatibility; the Miasm lifter has no
+            maturity levels, so this argument is not used.
 
     Returns:
-        Structured unsupported envelope; the kuna backend emits no microcode.
+        Miasm intermediate representation for the function, block by block.
+        This is Miasm IR, not Hex-Rays microcode.
     """
-    return unsupported_tool_response("get_microcode", _MICROCODE_UNSUPPORTED_REASON)
+    _ = maturity
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    va = _resolve_va(fe, sha, address_or_name)
+    if va is None:
+        return {"binary_id": binary_id, "status": "error",
+                "error": f"Cannot resolve function: {address_or_name}"}
+    pe_path = fe._workspace_binary(sha)
+    def _compute(p=pe_path, a=va):
+        from .miasm_analysis_tools import get_microcode as _fn
+        return _fn(p, a)
+    return _server_tool("get_microcode", binary_id, address_or_name, _compute)
 
 
 @mcp.tool()
@@ -1450,7 +1598,32 @@ def trace_dataflow(
     Returns:
         Structured unsupported envelope; the kuna backend has no microcode dataflow.
     """
-    return unsupported_tool_response("trace_dataflow", _MICROCODE_UNSUPPORTED_REASON)
+    from . import exploitability
+    fe = _fe()
+    pseudo, pending = _load_pseudocode(fe, binary_id, address_or_name)
+    if pending is not None:
+        return pending
+    assess = exploitability.assess_exploitability(pseudo, sink_function, sink_argument_index)
+    target = assess.get("sink_expression") or ""
+    if not target:
+        return {
+            "binary_id": binary_id, "function": address_or_name, "status": "ready",
+            "sink_found": False,
+            "message": f"Sink '{sink_function}' arg {sink_argument_index} not found",
+            "hops": [],
+        }
+    result = exploitability.trace_dataflow(pseudo, target, max_hops=max_steps)
+    if source_contains:
+        result["source_match"] = any(
+            term in str(hop.get("rhs", ""))
+            for hop in result.get("hops", [])
+            for term in source_contains
+        )
+    result["binary_id"] = binary_id
+    result["function"] = address_or_name
+    result["sink_function"] = sink_function
+    result["sink_argument_index"] = sink_argument_index
+    return result
 
 
 @mcp.tool()
@@ -1464,7 +1637,18 @@ def hexrays_warnings(binary_id: str, address_or_name: str) -> dict:
     Returns:
         Structured unsupported envelope; the kuna backend emits no Hex-Rays warnings.
     """
-    return unsupported_tool_response("hexrays_warnings", _MICROCODE_UNSUPPORTED_REASON)
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    va = _resolve_va(fe, sha, address_or_name)
+    if va is None:
+        return {"binary_id": binary_id, "status": "error",
+                "error": f"Cannot resolve function: {address_or_name}"}
+    pe_path = fe._workspace_binary(sha)
+
+    def _compute(p=pe_path, a=va):
+        from .angr_analysis import hexrays_warnings as _fn
+        return _fn(p, a)
+    return _server_tool("hexrays_warnings", binary_id, address_or_name, _compute)
 
 
 @mcp.tool()
@@ -1489,7 +1673,31 @@ def pseudocode_slice_view(
     Returns:
         Structured unsupported envelope; slicing needs a typed decompiler AST.
     """
-    return unsupported_tool_response("pseudocode_slice_view", _MICROCODE_UNSUPPORTED_REASON)
+    from . import pseudocode_tools
+    fe = _fe()
+    pseudo, pending = _load_pseudocode(fe, binary_id, address_or_name)
+    if pending is not None:
+        return pending
+    result = pseudocode_tools.pseudocode_slice_view(
+        pseudo, focus_callee, focus_address, context_lines
+    )
+    slices = result.get("slices")
+    if isinstance(slices, list) and len(slices) > max_slices:
+        result["slices"] = slices[:max_slices]
+        result["truncated"] = True
+    text_blocks = []
+    for s in result.get("slices", []):
+        if not isinstance(s, dict):
+            continue
+        anchor = s.get("anchor", "")
+        start = s.get("start_line", "?")
+        header = f"@ {anchor} (line {start}):" if anchor else f"(line {start}):"
+        body_lines = s.get("lines", [])
+        text_blocks.append(header + "\n" + "\n".join(str(x) for x in body_lines))
+    result["text"] = "\n\n".join(text_blocks)
+    result["binary_id"] = binary_id
+    result["function"] = address_or_name
+    return result
 
 
 @mcp.tool()
@@ -1505,7 +1713,20 @@ def def_use(binary_id: str, address_or_name: str, target_callee: str = "", max_i
     Returns:
         Structured unsupported envelope; use/def needs the microcode engine.
     """
-    return unsupported_tool_response("def_use", _MICROCODE_UNSUPPORTED_REASON)
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    va = _resolve_va(fe, sha, address_or_name)
+    if va is None:
+        return {"binary_id": binary_id, "status": "error",
+                "error": f"Cannot resolve function: {address_or_name}"}
+    pe_path = fe._workspace_binary(sha)
+
+    def _compute(p=pe_path, a=va):
+        from .angr_analysis import def_use as _fn
+        return _fn(p, a, target_callee=target_callee,
+                   max_instructions=max_instructions)
+    key = f"{address_or_name}|{target_callee}|{max_instructions}"
+    return _server_tool("def_use", binary_id, key, _compute)
 
 
 @mcp.tool()
@@ -1519,7 +1740,18 @@ def value_ranges(binary_id: str, address_or_name: str) -> dict:
     Returns:
         Structured unsupported envelope; value ranges need microcode analysis.
     """
-    return unsupported_tool_response("value_ranges", _MICROCODE_UNSUPPORTED_REASON)
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    va = _resolve_va(fe, sha, address_or_name)
+    if va is None:
+        return {"binary_id": binary_id, "status": "error",
+                "error": f"Cannot resolve function: {address_or_name}"}
+    pe_path = fe._workspace_binary(sha)
+
+    def _compute(p=pe_path, a=va):
+        from .angr_analysis import value_ranges as _fn
+        return _fn(p, a)
+    return _server_tool("value_ranges", binary_id, address_or_name, _compute)
 
 
 @mcp.tool()
@@ -1545,7 +1777,17 @@ def interprocedural_taint(
     Returns:
         Structured unsupported envelope; taint needs the microcode engine.
     """
-    return unsupported_tool_response("interprocedural_taint", _MICROCODE_UNSUPPORTED_REASON)
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    pe_path = fe._workspace_binary(sha)
+
+    def _compute(p=pe_path):
+        from .angr_analysis import interprocedural_taint as _fn
+        return _fn(p, sink_function, sink_argument_index,
+                   source_functions=source_functions, max_depth=max_depth)
+    srcs = ",".join(source_functions or [])
+    key = f"{sink_function}#{sink_argument_index}|{srcs}|{max_depth}"
+    return _server_tool("interprocedural_taint", binary_id, key, _compute)
 
 
 @mcp.tool()
@@ -1572,13 +1814,43 @@ def constrained_reachability(
         Feasibility verdict with steps, elapsed time, constraints applied,
         and hooks used.
     """
-    return unsupported_tool_response("constrained_reachability", _CTREE_UNSUPPORTED_REASON)
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    va = _resolve_va(fe, sha, address_or_name)
+    if va is None:
+        return {"binary_id": binary_id, "status": "error",
+                "error": f"Cannot resolve function: {address_or_name}"}
+    pe_path = fe._workspace_binary(sha)
+
+    def _compute(p=pe_path, a=va):
+        from .angr_analysis import constrained_reachability as _fn
+        return _fn(p, a, sink_address, timeout_seconds=timeout_seconds)
+    key = f"{address_or_name}->{sink_address}|{timeout_seconds}"
+    return _server_tool("constrained_reachability", binary_id, key, _compute)
 
 
 @mcp.tool()
 def recover_cfg(binary_id: str, address_or_name: str) -> dict:
-    """Recover true control flow from a flattened function via state analysis."""
-    return unsupported_tool_response("recover_cfg", _CTREE_UNSUPPORTED_REASON)
+    """Recover the control-flow graph of a function via miasm CFG recovery.
+
+    Follows all branches within the function and returns per-block features,
+    edges, and topology stats. This is the same recovery pipeline used to
+    analyze flattened functions, so it works where linear disassembly fails.
+    """
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    va = _resolve_va(fe, sha, address_or_name)
+    if va is None:
+        return {"binary_id": binary_id, "status": "error",
+                "error": f"Cannot resolve function: {address_or_name}"}
+    pe_path = fe._workspace_binary(sha)
+    def _compute(p=pe_path, a=va):
+        from .cff_analysis import disassemble_function as _fn
+        r = _fn(p, a)
+        r.pop('_blocks_obj', None)
+        r.pop('_addr_to_block', None)
+        return r
+    return _server_tool("disassemble_function", binary_id, address_or_name, _compute)
 
 
 @mcp.tool()
@@ -1596,15 +1868,39 @@ def detect_stack_strings(binary_id: str, address_or_name: str) -> dict:
     Returns:
         Extracted stack-constructed strings with addresses.
     """
-    return _worker_tool("detect_stack_strings", binary_id, key=address_or_name,
-                     address_or_name=address_or_name)
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    va = _resolve_va(fe, sha, address_or_name)
+    if va is None:
+        return {"binary_id": binary_id, "status": "error",
+                "error": f"Cannot resolve function: {address_or_name}"}
+    pe_path = fe._workspace_binary(sha)
+    def _compute(p=pe_path, a=va):
+        from .miasm_analysis_tools import detect_stack_strings as _fn
+        return _fn(p, a)
+    return _server_tool("detect_stack_strings", binary_id, address_or_name, _compute)
 
 
 @mcp.tool()
 def generate_yara_rule(binary_id: str, address_or_name: str) -> dict:
-    """Generate a YARA detection rule from function bytes."""
-    return _worker_tool("generate_yara_rule", binary_id, key=address_or_name,
-                     address_or_name=address_or_name)
+    """Generate a YARA detection rule from function bytes.
+
+    Reads the function's bytes, wildcards position-dependent operands
+    (relative CALL/JMP targets and RIP-relative displacements), and emits
+    a YARA rule with the resulting hex pattern.
+    """
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    va = _resolve_va(fe, sha, address_or_name)
+    if va is None:
+        return {"binary_id": binary_id, "status": "error",
+                "error": f"Cannot resolve function: {address_or_name}"}
+    pe_path = fe._workspace_binary(sha)
+    fname = address_or_name if not address_or_name.lower().startswith("0x") else f"sub_{va:X}"
+    def _compute(p=pe_path, a=va, n=fname):
+        from .miasm_analysis_tools import generate_yara_rule as _fn
+        return _fn(p, a, func_name=n)
+    return _server_tool("generate_yara_rule", binary_id, address_or_name, _compute)
 
 
 @mcp.tool()
@@ -1670,7 +1966,20 @@ def recover_class_hierarchy(binary_id: str) -> dict:
 @mcp.tool()
 def detect_protocol_state_machine(binary_id: str, address_or_name: str) -> dict:
     """Detect network protocol state machine patterns in a function."""
-    return unsupported_tool_response("detect_protocol_state_machine", _CTREE_UNSUPPORTED_REASON)
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    va = _resolve_va(fe, sha, address_or_name)
+    if va is None:
+        return {"binary_id": binary_id, "status": "error",
+                "error": f"Cannot resolve function: {address_or_name}"}
+    pe_path = fe._workspace_binary(sha)
+
+    def _compute(p=pe_path, a=va):
+        from .angr_analysis import detect_protocol_state_machine as _fn
+        return _fn(p, a)
+    return _server_tool(
+        "detect_protocol_state_machine", binary_id, address_or_name, _compute,
+    )
 
 
 @mcp.tool()
@@ -1683,25 +1992,114 @@ def prove_bounds_sufficient(
     UNSAT = gates prevent ALL bad inputs (proven safe).
     SAT = dangerous value possible despite gates (with witness).
     """
-    return unsupported_tool_response(
-        "prove_bounds_sufficient", _SMT_PROOF_UNSUPPORTED_REASON
-    )
+    from . import exploitability, proof
+    fe = _fe()
+    pseudo, pending = _load_pseudocode(fe, binary_id, address_or_name)
+    if pending is not None:
+        return pending
+    assess = exploitability.assess_exploitability(pseudo, sink_function, sink_argument_index)
+    if not assess.get("sink_found"):
+        return {
+            "binary_id": binary_id, "function": address_or_name, "status": "ready",
+            "verdict": "not_applicable",
+            "message": f"Sink '{sink_function}' not found in {address_or_name}",
+            "assessment": assess,
+        }
+    result = proof.prove_bounds_sufficient(assess)
+    result["binary_id"] = binary_id
+    result["function"] = address_or_name
+    result["assessment"] = assess
+    result.setdefault("status", "ready")
+    return result
 
 
 @mcp.tool()
 def prove_predicate_opaque(binary_id: str, address_or_name: str, condition_address: str) -> dict:
-    """Prove whether a branch condition is opaque (always true/false)."""
-    return unsupported_tool_response(
-        "prove_predicate_opaque", _SMT_PROOF_UNSUPPORTED_REASON
-    )
+    """Prove whether branch conditions in a function are opaque predicates.
+
+    Extracts every ``if (...)`` condition from the function pseudocode and
+    submits each to the SMT solver. A condition that can only ever be true
+    (or only ever false) is an opaque predicate whose other branch is dead
+    code. Conditions outside the encodable arithmetic/relational class are
+    reported as not-opaque with a reason.
+
+    Args:
+        binary_id: Opaque handle from open_binary.
+        address_or_name: Function address (0x...) or name.
+        condition_address: Accepted for API compatibility; every branch
+            condition in the function is evaluated regardless.
+    """
+    _ = condition_address
+    fe = _fe()
+    pseudocode, pending = _load_pseudocode(fe, binary_id, address_or_name)
+    if pending is not None:
+        return pending
+    from .exploitability import _C_KEYWORDS, _TYPE_TOKENS
+    from .proof import prove_predicate_opaque as _prove
+    conditions = _extract_if_conditions(pseudocode or "")
+    tested: list[dict[str, Any]] = []
+    opaque: list[dict[str, Any]] = []
+    for cond in conditions:
+        variables = _extract_expr_vars(cond, _C_KEYWORDS, _TYPE_TOKENS)
+        if not variables:
+            continue
+        r = _prove(cond, variables)
+        entry = {
+            "condition": cond,
+            "opaque": bool(r.get("opaque", False)),
+            "always_true": bool(r.get("always_true", False)),
+            "always_false": bool(r.get("always_false", False)),
+            "reason": r.get("reason", ""),
+        }
+        tested.append(entry)
+        if entry["opaque"]:
+            opaque.append(entry)
+    return {
+        "binary_id": binary_id,
+        "status": "ready",
+        "function": address_or_name,
+        "conditions_found": len(conditions),
+        "conditions_tested": len(tested),
+        "opaque_count": len(opaque),
+        "opaque_predicates": opaque,
+        "all_tested": tested[:50],
+        "note": ("Encodes arithmetic and relational branch conditions. "
+                 "Conditions outside that class are reported as not-opaque "
+                 "with an encoding reason."),
+    }
 
 
 @mcp.tool()
 def prove_equivalence(binary_id: str, expr_a: str, expr_b: str, address_or_name: str) -> dict:
-    """Prove two expressions equivalent for all inputs via SMT."""
-    return unsupported_tool_response(
-        "prove_equivalence", _SMT_PROOF_UNSUPPORTED_REASON
+    """Prove two bitvector expressions equivalent for all inputs via SMT.
+
+    Free variables are extracted from both expressions. The solver asserts
+    inequality; UNSAT proves equivalence, SAT returns a counterexample.
+
+    Args:
+        binary_id: Opaque handle from open_binary.
+        expr_a: First C-like expression (for example ``a ^ b``).
+        expr_b: Candidate-equivalent expression.
+        address_or_name: Accepted for API compatibility; the proof operates
+            on the supplied expressions directly.
+    """
+    _ = address_or_name
+    fe = _fe()
+    _ = fe
+    from .exploitability import _C_KEYWORDS, _TYPE_TOKENS
+    from .proof import prove_equivalence as _prove
+    variables = sorted(
+        set(_extract_expr_vars(expr_a, _C_KEYWORDS, _TYPE_TOKENS))
+        | set(_extract_expr_vars(expr_b, _C_KEYWORDS, _TYPE_TOKENS))
     )
+    if not variables:
+        return {"binary_id": binary_id, "status": "error",
+                "error": "No free variables found in the expressions."}
+    result = _prove(expr_a, expr_b, variables)
+    result["binary_id"] = binary_id
+    result["variables"] = variables
+    result.setdefault("status", "ready")
+    return result
 
 
 @mcp.tool()
@@ -1718,7 +2116,17 @@ def detect_obfuscation(binary_id: str, address_or_name: str) -> dict:
     Returns:
         Detection results with techniques found and confidence level.
     """
-    return unsupported_tool_response("detect_obfuscation", _CTREE_UNSUPPORTED_REASON)
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    va = _resolve_va(fe, sha, address_or_name)
+    if va is None:
+        return {"binary_id": binary_id, "status": "error",
+                "error": f"Cannot resolve function: {address_or_name}"}
+    pe_path = fe._workspace_binary(sha)
+    def _compute(p=pe_path, a=va):
+        from .cff_analysis import detect_cff as _fn
+        return _fn(p, a)
+    return _server_tool("detect_cff", binary_id, address_or_name, _compute)
 
 
 @mcp.tool()
@@ -1763,7 +2171,25 @@ def prove_overflow(
     Returns:
         Proof result with feasibility, witness, and verdict.
     """
-    return unsupported_tool_response("prove_overflow", _SMT_PROOF_UNSUPPORTED_REASON)
+    from . import exploitability, proof
+    fe = _fe()
+    pseudo, pending = _load_pseudocode(fe, binary_id, address_or_name)
+    if pending is not None:
+        return pending
+    assess = exploitability.assess_exploitability(pseudo, sink_function, sink_argument_index)
+    if not assess.get("sink_found"):
+        return {
+            "binary_id": binary_id, "function": address_or_name, "status": "ready",
+            "verdict": "not_applicable",
+            "message": f"Sink '{sink_function}' not found in {address_or_name}",
+            "assessment": assess,
+        }
+    result = proof.prove_overflow(assess)
+    result["binary_id"] = binary_id
+    result["function"] = address_or_name
+    result["assessment"] = assess
+    result.setdefault("status", "ready")
+    return result
 
 
 @mcp.tool()
@@ -1795,9 +2221,39 @@ def assess_exploitability(
         Assessment with source_type, arithmetic_chain, validation_gates,
         and exploitability verdict.
     """
-    return unsupported_tool_response(
-        "assess_exploitability", _SMT_PROOF_UNSUPPORTED_REASON
+    from . import exploitability, proof
+    fe = _fe()
+    pseudo, pending = _load_pseudocode(fe, binary_id, address_or_name)
+    if pending is not None:
+        return pending
+    result = exploitability.assess_exploitability(
+        pseudo, sink_function, sink_argument_index,
     )
+    result["binary_id"] = binary_id
+    result["function"] = address_or_name
+
+    # Intraprocedural proof: when the heuristic surfaced a
+    # multiplication-shaped sink, hand it to ``proof.prove_overflow``
+    # so the returned verdict is grounded in an IR -> SMT -> binbit
+    # proof rather than a lexical guess.
+    if result.get("sink_found") and result.get("has_multiplication"):
+        proof_result = proof.prove_overflow(result)
+        proven = {
+            "proven_verdict": proof_result.get("verdict"),
+            "proven_feasible": proof_result.get("feasible"),
+            "proof_reason": proof_result.get("reason"),
+            "proof_time_ms": proof_result.get("time_ms"),
+            "proof_coverage": proof_result.get("proof_coverage"),
+        }
+        if proof_result.get("witness"):
+            proven["witness"] = proof_result["witness"]
+        result["proof"] = proven
+        # Promote the assessment verdict when the proof was decisive.
+        if proof_result.get("verdict") == "proven_exploitable":
+            result["exploitability"] = "proven_exploitable"
+        elif proof_result.get("verdict") in {"proven_defended", "proven_safe"}:
+            result["exploitability"] = "proven_safe"
+    return result
 
 
 @mcp.tool()
@@ -1871,7 +2327,31 @@ def detect_dynamic_resolution(binary_id: str, limit: int = 50) -> dict:
     Returns:
         Dynamic resolution sites with resolved API names, or pending status.
     """
-    return unsupported_tool_response("detect_dynamic_resolution", _CTREE_UNSUPPORTED_REASON)
+    fe = _fe()
+    sha = fe._sha(binary_id)
+    index = fe.cache.get_index(sha)
+    if not index:
+        worker_action = fe.lifecycle.ensure_worker(binary_id)
+        lc = fe.lifecycle.get(binary_id)
+        return fe._pending(binary_id, lc, worker_action)
+    from .pseudocode_tools import _RESOLVER_SET
+    from .pseudocode_tools import detect_dynamic_resolution as _detect
+    pseudocode_by_name: dict[str, str] = {}
+    for entry in index:
+        callees = entry.get("callees") or ()
+        if any(c in _RESOLVER_SET for c in callees):
+            dec = fe.cache.get_decompile(sha, entry.get("address", ""))
+            code = (dec or {}).get("pseudocode")
+            if code and code != "None":
+                pseudocode_by_name[entry.get("name", "")] = code
+    result = _detect(index, pseudocode_by_name)
+    resolvers = result.get("resolvers", [])
+    result["resolvers"] = resolvers[:limit]
+    result["total"] = len(resolvers)
+    result["returned"] = len(result["resolvers"])
+    result["binary_id"] = binary_id
+    result["status"] = "ready"
+    return result
 
 
 @mcp.tool()

@@ -18,6 +18,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from . import _miasm_compat  # noqa: F401  # applies pyparsing shim before miasm loads
 from .cff_helpers import (
     _aggregate_dispatcher_chain,
     _aggregate_handler,
