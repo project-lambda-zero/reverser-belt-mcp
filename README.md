@@ -1,6 +1,6 @@
 <p align="center">
   <img src="assets/reverser-belt.jpg" alt="Reverser Belt MCP" width="280"/><br/>
-  <sub>she has crippling depression from staring at OLLVM-flattened control flow graphs all day</sub>
+  <sub>somebody has to keep the reverser agents' pants up</sub>
 </p>
 
 <h1 align="center">Reverser Belt MCP</h1>

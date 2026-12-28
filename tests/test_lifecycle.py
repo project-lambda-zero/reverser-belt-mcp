@@ -25,7 +25,7 @@ def custom_tmp_dir():
 @patch("subprocess.Popen")
 def test_lifecycle_exponential_backoff(mock_popen, custom_tmp_dir):
     # Setup manager
-    manager = LifecycleManager(cache_dir=custom_tmp_dir, ida_dir=Path("mock_ida"), max_workers=2)
+    manager = LifecycleManager(cache_dir=custom_tmp_dir, max_workers=2)
 
     # Register a binary
     sha = "a" * 64
@@ -80,7 +80,7 @@ def test_lifecycle_exponential_backoff(mock_popen, custom_tmp_dir):
 
 @patch("subprocess.Popen")
 def test_lifecycle_stable_run_resets_crash(mock_popen, custom_tmp_dir):
-    manager = LifecycleManager(cache_dir=custom_tmp_dir, ida_dir=Path("mock_ida"), max_workers=2)
+    manager = LifecycleManager(cache_dir=custom_tmp_dir, max_workers=2)
 
     sha = "b" * 64
     binary_id = "test_bin_2"

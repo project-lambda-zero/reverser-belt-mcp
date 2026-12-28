@@ -30,7 +30,7 @@ slotmap = "1.0"
 # are the multi-format expansion (docs/multiformat-loader-design.md), enabling
 # `object::File::parse` to recognize PE/Mach-O/COFF — admitted on the load path
 # unconditionally (multi-format is the default, increment 46).
-object = { version = "0.39", default-features = false, features = ["read_core", "elf", "pe", "macho", "coff", "std"] }
+object = { version = "0.39", default-features = false, features = ["read_core", "elf", "pe", "macho", "coff"] }
 # Dev-only (kuna-harness): the datatest <stringmatch> engine.  std::regex
 # (ECMAScript) has no Rust equivalent; the regex crate is the documented
 # substitution (LOSS-007).  Used by the harness crate only -- never the engine.
@@ -42,7 +42,7 @@ regex = "1"
 # assert -- which is exactly how the reference implementation this back-end is
 # modelled on ships Rust output that does not parse. Already in Cargo.lock as a
 # transitive dependency, so this adds a lock edge, not a crate. Dev-only.
-syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "clone-impls", "proc-macro"] }
+syn = { version = "2", default-features = false, features = ["full", "parsing"] }
 # Symbol demangling (kuna-analysis / `s1_demangle/`), the kuna analog of
 # Ghidra's `GnuDemanglerAnalyzer`.  Ghidra's GNU/Itanium demangler is NOT Java
 # logic: `GnuDemanglerNativeProcess` shells out to a native `demangle`
@@ -73,9 +73,9 @@ msvc-demangler = "0.11"
 # `loadimage_object.rs` / docs/rust-port/losses.md), kuna substitutes `gimli`,
 # the de-facto Rust DWARF reader (MIT/Apache), for Ghidra's hand-rolled parser
 # wholesale.  Read-only over the `.debug_*` section bytes -- no_default_features
-# keeps the surface to `read` + `std`.  Used by kuna-analysis only -- never the
+# keeps the surface to `read`.  Used by kuna-analysis only -- never the
 # engine.
-gimli = { version = "0.33", default-features = false, features = ["read", "std"] }
+gimli = { version = "0.33", default-features = false, features = ["read"] }
 # PDB (Program Database) parsing (kuna-analysis / `s1_pdb/`), the kuna analog of
 # Ghidra's `PdbUniversalAnalyzer`.  Ghidra hand-rolls a complete PDB reader in
 # `ghidra.app.util.bin.format.pdb2.pdbreader.*` (~196 type + ~280 symbol

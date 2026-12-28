@@ -1,17 +1,28 @@
 from __future__ import annotations
 
-import codecs
 import json
-import re
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .pe_reader import PEReader
+from .call_edges import build_call_edges
 
 if TYPE_CHECKING:
     from .kuna_backend import KunaCLI
     from .lief_backend import LiefBackend
+
+# Inventory-first index tuning. The `kuna functions` discovery pass is cheap
+# (~8s for a ~15k-function 3.5 MB image), so it is the authoritative source of
+# the function set. Call-graph, callee-address, data-ref, and string-ref edges
+# are then extracted by disassembling each function with miasm on the .text
+# section bytes -- bounded per function, safe to skip on failure, and much
+# faster than the retired whole-binary kuna decompile-all path. The ceiling
+# only exists so that pathological inventories cannot exhaust memory while
+# building the edges dict; the miasm pass itself is wall-clock capped.
+_INVENTORY_TIMEOUT_S = 180        # `kuna functions` inventory ceiling
+_ENRICH_MAX_ENV = "REVERSER_BELT_INDEX_ENRICH_MAX"
+_ENRICH_MAX_DEFAULT = 50000       # above this, index on the inventory alone
 
 __all__ = [
     "FunctionIndexEntry",
@@ -37,6 +48,10 @@ class FunctionIndexEntry:
 @dataclass(slots=True)
 class FunctionIndex:
     entries: list[FunctionIndexEntry]
+    # In-memory only: True when call-graph/string edges were built. Derived on
+    # load (never persisted) so the on-disk format stays a bare entry list that
+    # every existing index.json reader understands.
+    enriched: bool = field(default=True)
 
     def save(self, path: Path) -> None:
         """Persist the index to a JSON file.
@@ -73,7 +88,10 @@ class FunctionIndex:
             )
             for r in raw
         ]
-        return cls(entries=entries)
+        # An inventory-only index has no call edges anywhere; a decompile-enriched
+        # index does. Derive the flag so callers can report the distinction.
+        enriched = any(e.callees or e.callers for e in entries)
+        return cls(entries=entries, enriched=enriched)
 
     def lookup(self, name: str) -> dict[str, Any] | None:
         """Look up a function by name, returning its entry as a dict or None."""
@@ -145,64 +163,63 @@ class FunctionIndex:
         }
 
 
-def _strip_c_comments_and_strings(code: str) -> str:
-    # Strip block comments /* ... */
-    code = re.sub(r'/\*.*?\*/', ' ', code, flags=re.DOTALL)
-    # Strip line comments // ...
-    code = re.sub(r'//.*?\n', '\n', code)
-    # Strip string literals "..."
-    code = re.sub(r'"(?:[^"\\]|\\.)*"', '""', code)
-    # Strip character literals '...'
-    code = re.sub(r"'(?:[^'\\]|\\.)*'", "''", code)
-    return code
-
-
-def _unescape_c_string(s: str) -> str:
-    try:
-        decoded_bytes, _ = codecs.escape_decode(bytes(s, "utf-8"))
-        return decoded_bytes.decode("utf-8", errors="replace")
-    except Exception:
-        replacements = {
-            "\\n": "\n", "\\t": "\t", "\\r": "\r",
-            "\\\\": "\\", '\\"': '"', "\\'": "'"
-        }
-        for k, v in replacements.items():
-            s = s.replace(k, v)
-        return s
-
-
 def build_function_index_from_kuna(
     binary_path: str | Path,
     kuna_cli: KunaCLI,
     lief_backend: LiefBackend,
+    *,
+    enrich: bool | None = None,
+    enrich_max_functions: int | None = None,
 ) -> FunctionIndex:
-    """Build function index using Kuna decompiler inventory and LIEF metadata."""
+    """Build a function index, inventory-first.
+
+    The authoritative function set comes from the cheap ``kuna functions``
+    discovery pass (address + name for every function), which returns in
+    seconds even for multi-thousand-function images. Call-graph, callee-
+    address, data-ref, and string-ref edges are then extracted by
+    disassembling each function with miasm on the ``.text`` section bytes
+    -- bounded per function and safe to skip on failure. See
+    ``call_edges.build_call_edges`` for the extraction contract and the
+    ``REVERSER_BELT_EDGE_BUILD_TIMEOUT_S`` wall-clock cap. Above
+    ``enrich_max_functions`` (default from ``REVERSER_BELT_INDEX_ENRICH_MAX``)
+    the index skips enrichment and stays inventory-only.
+
+    Args:
+        enrich: Force enrichment on/off. Default (``None``) auto-decides from
+            the function count against ``enrich_max_functions``.
+        enrich_max_functions: Function-count ceiling for auto-enrichment.
+            Defaults to the ``REVERSER_BELT_INDEX_ENRICH_MAX`` env value.
+    """
     path = Path(binary_path)
     if not path.is_file():
         raise FileNotFoundError(f"Binary not found: {path}")
 
-    # Get function list and pseudocode from Kuna decompile_all, with fallback to functions
-    kuna_funcs = []
+    # 1. Authoritative inventory (fast; every function a whole-binary run
+    #    would decompile). This alone makes list/search/resolve/size work.
+    inventory: list[dict[str, Any]] = []
     try:
-        decompile_res = kuna_cli.decompile_all(path)
-        if isinstance(decompile_res, dict) and isinstance(decompile_res.get("functions"), list):
-            kuna_funcs = decompile_res.get("functions")
-        else:
-            raise TypeError("decompile_all return value is not a dict or lacks functions list")
+        inv = kuna_cli.functions(path, timeout=_INVENTORY_TIMEOUT_S)
+        if isinstance(inv, dict) and isinstance(inv.get("functions"), list):
+            inventory = inv["functions"]
     except Exception:
-        try:
-            kuna_res = kuna_cli.functions(path)
-            if isinstance(kuna_res, dict) and isinstance(kuna_res.get("functions"), list):
-                kuna_funcs = kuna_res.get("functions")
-            else:
-                kuna_funcs = []
-        except Exception:
-            kuna_funcs = []
+        inventory = []
+
+    # 2. Decide whether to run the miasm edge-extraction pass. The pass is
+    #    wall-clock capped internally, so the only reason to skip it is a
+    #    pathologically large inventory whose edges dict alone would balloon
+    #    memory. That ceiling is env-controlled.
+    ceiling = (
+        enrich_max_functions
+        if enrich_max_functions is not None
+        else int(os.environ.get(_ENRICH_MAX_ENV, str(_ENRICH_MAX_DEFAULT)))
+    )
+    do_enrich = enrich if enrich is not None else (0 < len(inventory) <= ceiling)
 
     # Sort functions by address to compute size by offset difference
-    kuna_funcs = sorted(kuna_funcs, key=lambda f: f.get("address", 0))
+    kuna_funcs = sorted(inventory, key=lambda f: f.get("address", 0))
 
-    # Get imports and exports to identify library/thunk stubs
+    # Get imports and segments to identify library/thunk stubs and to size
+    # each function against its enclosing section.
     try:
         imports = lief_backend.get_imports(path)
     except Exception:
@@ -214,94 +231,34 @@ def build_function_index_from_kuna(
 
     import_names = {imp["name"].lower() for imp in imports if imp.get("name")}
 
-    # Extract string table using PEReader (with fallback for ELF or non-PE binaries)
-    pe_strings = []
-    try:
-        pe = PEReader(path)
-        pe_strings = list(pe.iter_strings())
-    except Exception:
-        # Fallback strings extraction
+    # 3. Miasm edge extraction. Returns per-function callees/callee_addrs/
+    #    data_refs/string_refs. Every function in kuna_funcs gets a row.
+    edges: dict[int, dict[str, Any]] = {}
+    enriched = False
+    if do_enrich and kuna_funcs:
         try:
-            data = path.read_bytes()
-            for m in re.finditer(b'[\x20-\x7E\x09\x0A\x0D]{4,}', data):
-                try:
-                    val = m.group(0).decode('ascii')
-                    pe_strings.append({
-                        "address": "0x0",
-                        "value": val
-                    })
-                except Exception:
-                    pass
+            edges = build_call_edges(path, kuna_funcs, lief_backend=lief_backend)
+            enriched = any(row.get("callees") or row.get("callee_addrs") for row in edges.values())
         except Exception:
-            pass
+            edges = {}
+            enriched = False
 
-    # Build sets of known functions and strings for fast lookup
-    known_funcs = {f.get("name") for f in kuna_funcs if f.get("name")}
-    known_imports = {imp["name"] for imp in imports if imp.get("name")}
-    all_known_functions = known_funcs | known_imports
-
-    binary_strings = {s["value"] for s in pe_strings}
-    address_to_string = {}
-    for s in pe_strings:
-        addr_str = s.get("address", "0x0")
-        if addr_str and addr_str != "0x0":
-            try:
-                addr_int = int(addr_str, 16)
-                address_to_string[addr_int] = s["value"]
-            except Exception:
-                pass
-
-    # Map from function name to its callers and callees sets
-    func_callees: dict[str, set[str]] = {f.get("name"): set() for f in kuna_funcs if f.get("name")}
-    func_callers: dict[str, set[str]] = {f.get("name"): set() for f in kuna_funcs if f.get("name")}
-    func_string_refs: dict[str, set[str]] = {f.get("name"): set() for f in kuna_funcs if f.get("name")}
-
+    # Populate inverse callers mapping from the callee edges.
+    addr_to_name: dict[int, str] = {}
     for f in kuna_funcs:
+        addr = int(f.get("address") or 0)
         name = f.get("name")
-        if not name:
+        if addr and name:
+            addr_to_name.setdefault(addr, name)
+
+    func_callers: dict[str, set[str]] = {name: set() for name in addr_to_name.values()}
+    for caller_addr, row in edges.items():
+        caller_name = addr_to_name.get(caller_addr)
+        if not caller_name:
             continue
-        code = f.get("code", "")
-        if not code:
-            continue
-
-        # 1. Call-graph extraction (callees)
-        stripped_code = _strip_c_comments_and_strings(code)
-        tokens = set(re.findall(r'\b[a-zA-Z_][a-zA-Z0-9_]*\b', stripped_code))
-        callees = tokens & all_known_functions
-        if name in callees:
-            callees.remove(name)
-        func_callees[name] = callees
-
-        # 2. String reference extraction
-        # Strategy 2.1: String literal matching in code
-        literals = re.findall(r'"((?:[^"\\]|\\.)*)"', code)
-        for lit in literals:
-            unescaped = _unescape_c_string(lit)
-            if unescaped in binary_strings:
-                func_string_refs[name].add(unescaped)
-
-        # Strategy 2.2: Address reference matching in code
-        matches = re.findall(r'\b0[xX][0-9a-fA-F]+\b|[0-9a-fA-F]{6,}', code)
-        decimals = re.findall(r'\b\d+\b', code)
-        for m in matches + decimals:
-            try:
-                val_16 = int(m, 16)
-                if val_16 in address_to_string:
-                    func_string_refs[name].add(address_to_string[val_16])
-            except ValueError:
-                pass
-            try:
-                val_10 = int(m, 10)
-                if val_10 in address_to_string:
-                    func_string_refs[name].add(address_to_string[val_10])
-            except ValueError:
-                pass
-
-    # Populate callers mapping
-    for caller_name, callees in func_callees.items():
-        for callee_name in callees:
-            if callee_name in func_callers:
-                func_callers[callee_name].add(caller_name)
+        for callee in row.get("callees") or ():
+            if callee in func_callers:
+                func_callers[callee].add(caller_name)
 
     entries: list[FunctionIndexEntry] = []
     for idx, f in enumerate(kuna_funcs):
@@ -350,9 +307,10 @@ def build_function_index_from_kuna(
             name_lower in {"maincrtstartup", "wmaincrtstartup", "dllmaincrtstartup", "tmaincrtstartup"}
         )
 
+        row = edges.get(int(addr), {})
         callers_tuple = tuple(sorted(func_callers.get(name, [])))
-        callees_tuple = tuple(sorted(func_callees.get(name, [])))
-        strings_tuple = tuple(sorted(func_string_refs.get(name, [])))
+        callees_tuple = tuple(sorted(row.get("callees") or ()))
+        strings_tuple = tuple(sorted(row.get("string_refs") or ()))
 
         entries.append(
             FunctionIndexEntry(
@@ -368,7 +326,7 @@ def build_function_index_from_kuna(
             )
         )
 
-    return FunctionIndex(entries=entries)
+    return FunctionIndex(entries=entries, enriched=enriched)
 
 
 def _sort_key(order_by: str):

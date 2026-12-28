@@ -17,6 +17,14 @@ from .unsupported import unsupported_tool_response
 
 __all__ = ["BinaryRecord", "BinarySessionManager"]
 
+# Shown when call-graph enrichment was skipped or incomplete. Empty
+# callers/callees then mean "not analyzed", not "none".
+_NOT_ENRICHED_NOTE = (
+    "Call-graph enrichment is unavailable for this index. Empty callers/callees "
+    "mean 'not analyzed', not 'none'. Rebuild the index with enrichment enabled; "
+    "if the function-count ceiling skipped it, raise REVERSER_BELT_INDEX_ENRICH_MAX."
+)
+
 
 @dataclass(slots=True)
 class BinaryRecord:
@@ -323,37 +331,134 @@ class BinarySessionManager(AnalysisMixin, DetectionMixin):
         with queue_path.open("a", encoding="utf-8") as fh:
             fh.write(entry + "\n")
 
-    @requires(None)
+    @requires(BinaryState.INDEXED)
     def xrefs_to(self, binary_id: str, address_or_name: str) -> dict[str, Any]:
-        """Return cross-references to the given address or symbol.
+        """Return function-level incoming cross-references (callers) for a function.
 
-        Instruction- and data-level cross-references come from a
-        cross-reference database, which the kuna backend does not expose;
-        function-level caller relationships are available via call_chain and
-        call_graph instead.
+        Resolves the target function from the cached function index and reports
+        each caller as a name/address pair with kind ``call``. Instruction- or
+        data-level xrefs are not covered here; this is the function-level view
+        derived from the kuna-backed call graph.
         """
-        self._require(binary_id)
-        return unsupported_tool_response(
-            "xrefs_to",
-            "Requires a cross-reference database; not available with kuna "
-            "backend. Use call_chain or call_graph for caller relationships.",
-        )
+        rec = self._require(binary_id)
+        entry = self._resolve_index_entry(binary_id, address_or_name)
+        if entry is None:
+            return {
+                "binary_id": binary_id,
+                "status": "error",
+                "message": f"Function not found: {address_or_name}",
+            }
+        index = self._indices[binary_id]
+        by_key: dict[str, Any] = {}
+        by_addr: dict[int, Any] = {}
+        for e in index.entries:
+            by_key[e.name.lower()] = e
+            by_addr[int(e.address)] = e
 
-    @requires(None)
+        # Persisted callers from the miasm enrichment pass.
+        caller_names: set[str] = set(entry.callers)
+
+        # Direct byte-scan sweep of .text for E8/E9 rel32 landing exactly on
+        # the target VA. Surfaces callers even for indices that were built
+        # inventory-only or whose per-function edge extraction skipped a
+        # caller (data-mixed-into-code, oversized function, etc.).
+        try:
+            from .call_edges import sweep_callers
+            inventory = [{"address": e.address, "name": e.name} for e in index.entries]
+            for caller_va in sweep_callers(rec.path, int(entry.address), inventory):
+                ce = by_addr.get(caller_va)
+                if ce is not None and ce.name != entry.name:
+                    caller_names.add(ce.name)
+        except Exception:
+            pass
+
+        xrefs = [
+            {
+                "name": c,
+                "address": (
+                    f"0x{by_key[c.lower()].address:x}" if c.lower() in by_key else ""
+                ),
+                "kind": "call",
+            }
+            for c in sorted(caller_names)
+        ]
+        enriched_now = index.enriched or bool(xrefs)
+        result = {
+            "binary_id": binary_id,
+            "status": "ready",
+            "target": entry.name,
+            "target_address": f"0x{entry.address:x}",
+            "direction": "to",
+            "count": len(xrefs),
+            "xrefs": xrefs,
+            "enriched": enriched_now,
+        }
+        if not enriched_now:
+            result["note"] = _NOT_ENRICHED_NOTE
+        return result
+
+    @requires(BinaryState.INDEXED)
     def xrefs_from(self, binary_id: str, address_or_name: str) -> dict[str, Any]:
-        """Return outgoing cross-references from a function.
+        """Return function-level outgoing cross-references (callees) for a function.
 
-        Instruction- and data-level cross-references come from a
-        cross-reference database, which the kuna backend does not expose;
-        function-level callee relationships are available via call_chain and
-        call_graph instead.
+        Resolves the target function from the cached function index and reports
+        each callee as a name/address pair with kind ``call``. Instruction- or
+        data-level xrefs are not covered here; this is the function-level view
+        derived from the kuna-backed call graph.
         """
         self._require(binary_id)
-        return unsupported_tool_response(
-            "xrefs_from",
-            "Requires a cross-reference database; not available with kuna "
-            "backend. Use call_chain or call_graph for callee relationships.",
-        )
+        entry = self._resolve_index_entry(binary_id, address_or_name)
+        if entry is None:
+            return {
+                "binary_id": binary_id,
+                "status": "error",
+                "message": f"Function not found: {address_or_name}",
+            }
+        index = self._indices[binary_id]
+        by_key: dict[str, Any] = {}
+        for e in index.entries:
+            by_key[e.name.lower()] = e
+        xrefs = [
+            {
+                "name": c,
+                "address": (
+                    f"0x{by_key[c.lower()].address:x}" if c.lower() in by_key else ""
+                ),
+                "kind": "call",
+            }
+            for c in entry.callees
+        ]
+        result = {
+            "binary_id": binary_id,
+            "status": "ready",
+            "target": entry.name,
+            "target_address": f"0x{entry.address:x}",
+            "direction": "from",
+            "count": len(xrefs),
+            "xrefs": xrefs,
+            "enriched": index.enriched,
+        }
+        if not index.enriched:
+            result["note"] = _NOT_ENRICHED_NOTE
+        return result
+
+    def _resolve_index_entry(self, binary_id: str, address_or_name: str) -> Any:
+        """Resolve a function reference to a FunctionIndexEntry, or None."""
+        index = self._indices.get(binary_id)
+        if index is None:
+            return None
+        by_key: dict[str, Any] = {}
+        for entry in index.entries:
+            by_key[entry.name.lower()] = entry
+            by_key[f"0x{entry.address:x}"] = entry
+        key = address_or_name.strip().lower()
+        hit = by_key.get(key)
+        if hit is not None:
+            return hit
+        for name, entry in by_key.items():
+            if key in name:
+                return entry
+        return None
 
     @requires(None)
     def imports(self, binary_id: str) -> dict[str, Any]:
@@ -499,14 +604,18 @@ class BinarySessionManager(AnalysisMixin, DetectionMixin):
         if direction in ("callers", "both"):
             walk(root, 0, "caller")
 
-        return {
+        result = {
             "binary_id": binary_id,
             "root": f"0x{root.address:x}",
             "direction": direction,
             "depth": depth,
             "nodes": list(nodes.values()),
             "edges": edges,
+            "enriched": index.enriched,
         }
+        if not index.enriched:
+            result["note"] = _NOT_ENRICHED_NOTE
+        return result
 
     @requires(BinaryState.INDEXED)
     def batch_decompile(
@@ -639,7 +748,7 @@ class BinarySessionManager(AnalysisMixin, DetectionMixin):
             current_names = next_names
 
         all_nodes = [item for layer in layers for item in layer]
-        return {
+        result = {
             "binary_id": binary_id,
             "target": root.name,
             "target_address": f"0x{root.address:x}",
@@ -647,7 +756,11 @@ class BinarySessionManager(AnalysisMixin, DetectionMixin):
             "depth_searched": len(layers),
             "nodes_found": len(all_nodes),
             "chain": all_nodes,
+            "enriched": index.enriched,
         }
+        if not index.enriched:
+            result["note"] = _NOT_ENRICHED_NOTE
+        return result
 
     # ------------------------------------------------------------------
     # Internals

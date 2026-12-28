@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import platform
 import sys
 import threading
 import time
@@ -96,11 +95,12 @@ def run_worker(sha256: str, cache_dir: Path, idle_timeout: int = 900) -> None:
     workspace = sha_dir / "workspace"
     queue_path = sha_dir / QUEUE_FILENAME
 
-    # Find the binary in workspace
-    if platform.system() == "Windows":
-        candidates = list(workspace.glob("*.exe")) + list(workspace.glob("*.EXE"))
-    else:
-        candidates = [f for f in workspace.iterdir() if f.is_file()]
+    # Find the binary in workspace -- any file that is not an analysis
+    # artifact. Mirrors lifecycle._start_analysis's own filter so .dll and
+    # .sys targets index on Windows, not just .exe. The prior Windows-only
+    # "*.exe" glob silently failed every DLL/driver target with
+    # "No binary found in workspace".
+    candidates = [f for f in workspace.iterdir() if f.is_file()]
     # Exclude analysis artifact files
     candidates = [f for f in candidates if f.suffix.lower() not in
                   (".i64", ".idb", ".asm", ".id0", ".id1", ".id2", ".nam", ".til",
@@ -582,10 +582,9 @@ def _load_index_data(sha_dir: Path) -> list:
 
 def _find_binary_path(sha_dir: Path) -> Path:
     workspace = sha_dir / "workspace"
-    if platform.system() == "Windows":
-        candidates = list(workspace.glob("*.exe")) + list(workspace.glob("*.EXE"))
-    else:
-        candidates = [f for f in workspace.iterdir() if f.is_file()]
+    # Any non-artifact file, not just *.exe -- see run_worker's note. Keeps
+    # .dll/.sys targets working on Windows for post-index request handling.
+    candidates = [f for f in workspace.iterdir() if f.is_file()]
     # Exclude analysis artifact files
     candidates = [f for f in candidates if f.suffix.lower() not in
                   (".i64", ".idb", ".asm", ".id0", ".id1", ".id2", ".nam", ".til",

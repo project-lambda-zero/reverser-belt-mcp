@@ -9,7 +9,186 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import ir_smt
 from .smt_prover import solve_smtlib
+
+# ---------------------------------------------------------------------------
+# IR-backed helpers -- shared by prove_equivalence and prove_predicate_opaque.
+# ---------------------------------------------------------------------------
+
+_BINOP_TO_MIASM: dict[str, str] = {
+    "+": "+", "-": "-", "*": "*",
+    "^": "^", "&": "&", "|": "|",
+    "<<": "<<", ">>": ">>",
+}
+
+
+def _parse_c_expr_to_miasm(text: str, variables: list[str], width: int) -> Any | None:
+    """Very small recursive-descent for the C-expression class the
+    legacy string builder handled. Returns a miasm Expr on success,
+    None when a construct is out of scope.
+    """
+    try:
+        from miasm.expression.expression import ExprId, ExprInt, ExprOp
+    except ImportError:
+        return None
+
+    s = text.strip()
+    if not s:
+        return None
+
+    # Fully parenthesized -- strip outermost balanced parens.
+    while s.startswith("(") and s.endswith(")"):
+        depth = 0
+        matched = True
+        for i, ch in enumerate(s):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i != len(s) - 1:
+                    matched = False
+                    break
+        if not matched:
+            break
+        s = s[1:-1].strip()
+        if not s:
+            return None
+
+    # Lowest precedence first: the selected operator becomes the root, while
+    # recursive parses bind higher-precedence operands more tightly. Rightmost
+    # selection within each level preserves left associativity.
+    for op_chars in ("|", "^", "&", "<<", ">>", "+", "-", "*"):
+        idx = _split_at_top_level(s, op_chars)
+        if idx is None:
+            continue
+        left = _parse_c_expr_to_miasm(s[:idx].strip(), variables, width)
+        right = _parse_c_expr_to_miasm(s[idx + len(op_chars):].strip(), variables, width)
+        if left is None or right is None:
+            return None
+        return ExprOp(_BINOP_TO_MIASM[op_chars], left, right)
+
+    # Unary ~
+    if s.startswith("~"):
+        inner = _parse_c_expr_to_miasm(s[1:].strip(), variables, width)
+        if inner is None:
+            return None
+        return ExprOp("^", inner, ExprInt((1 << width) - 1, width))
+
+    # Unary -
+    if s.startswith("-") and not s[1:].strip().isdigit():
+        inner = _parse_c_expr_to_miasm(s[1:].strip(), variables, width)
+        if inner is None:
+            return None
+        return ExprOp("-", ExprInt(0, width), inner)
+
+    # Bare identifier.
+    if s in variables:
+        return ExprId(s, width)
+
+    # Integer literal.
+    if s.startswith("0x") or s.startswith("0X"):
+        try:
+            return ExprInt(int(s, 16) & ((1 << width) - 1), width)
+        except ValueError:
+            return None
+    if s.lstrip("-").isdigit():
+        try:
+            return ExprInt(int(s) & ((1 << width) - 1), width)
+        except ValueError:
+            return None
+
+    return None
+
+
+def _split_at_top_level(s: str, op: str) -> int | None:
+    """Rightmost top-level (paren-depth 0) occurrence of ``op`` in ``s``.
+
+    Rightmost so ``a - b - c`` parses left-associatively.
+    """
+    depth = 0
+    hit = None
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "(":
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            depth -= 1
+            i += 1
+            continue
+        if depth == 0 and s.startswith(op, i):
+            # Reject unary minus at position 0 for op == '-'.
+            if op == "-" and i == 0:
+                i += 1
+                continue
+            hit = i
+        i += 1
+    return hit
+
+
+def _ir_translate_c_expr(
+    text: str, variables: list[str], width: int,
+) -> tuple[str | None, list[str], list[str]]:
+    """Return ``(term, decls, unsupported)`` for a C-like expression.
+
+    ``term`` is ``None`` and ``unsupported`` records the input when the
+    IR path AND the legacy string builder both fail.
+    """
+    expr = _parse_c_expr_to_miasm(text, variables, width)
+    if expr is not None:
+        try:
+            term, decls, _ = ir_smt.expr_to_smtlib(expr)
+            return term, decls, []
+        except ValueError:
+            pass
+    # Fallback: legacy string builder.
+    fallback = _expr_to_smt(text, variables, width)
+    if fallback is not None:
+        decls = [ir_smt.declare_bitvec(v, width) for v in variables]
+        return fallback, decls, []
+    return None, [], [text]
+
+
+def _ir_translate_c_condition(
+    text: str, variables: list[str], width: int,
+) -> tuple[str | None, list[str], list[str]]:
+    """Translate a C-like boolean condition to an SMT-LIB boolean term.
+
+    Recognises ``lhs OP rhs`` with ``OP`` in
+    ``{==, !=, <, <=, >, >=}``; both sides go through
+    ``_ir_translate_c_expr``. When no relational operator is found or
+    either side fails to encode, the legacy ``_condition_to_smt``
+    string builder is consulted before giving up.
+    """
+    s = text.strip()
+
+    # Look for the rightmost relational op at top level.
+    for op in ("==", "!=", "<=", ">=", "<", ">"):
+        idx = _split_at_top_level(s, op)
+        if idx is None:
+            continue
+        lhs = s[:idx].strip()
+        rhs = s[idx + len(op):].strip()
+        lhs_term, lhs_decls, lhs_bad = _ir_translate_c_expr(lhs, variables, width)
+        rhs_term, rhs_decls, rhs_bad = _ir_translate_c_expr(rhs, variables, width)
+        if lhs_term is None or rhs_term is None:
+            break
+        smt_op = {
+            "==": "=", "!=": "distinct",
+            "<": "bvslt", "<=": "bvsle",
+            ">": "bvsgt", ">=": "bvsge",
+        }[op]
+        decls = list(dict.fromkeys(lhs_decls + rhs_decls))
+        return f"({smt_op} {lhs_term} {rhs_term})", decls, lhs_bad + rhs_bad
+
+    fallback = _condition_to_smt(text, variables, width)
+    if fallback is not None:
+        decls = [ir_smt.declare_bitvec(v, width) for v in variables]
+        return fallback, decls, []
+    return None, [], [text]
 
 __all__ = [
     "prove_overflow", "prove_predicate_opaque", "prove_equivalence",
@@ -150,44 +329,28 @@ def _build_overflow_script(
     gates: list[dict[str, str]],
     width: int,
 ) -> tuple[str, int, list[str]]:
-    """Generate SMT-LIB script for overflow proof.
+    """Generate SMT-LIB script for overflow proof via ``ir_smt``.
 
-    Args:
-        operands: Multiplication operands extracted from the sink.
-        gates: Validation gate descriptors with ``condition`` and
-            ``gate_type`` keys.
-        width: Bitvector width for declared variables.
-
-    Returns:
-        Tuple of ``(script, gates_encoded, unsupported_nodes)`` where
-        ``gates_encoded`` is the count of gates that produced a non-None
-        SMT term and ``unsupported_nodes`` lists every gate condition
-        string that ``_gate_to_smt`` could not encode.
+    The overflow predicate itself is built through miasm's
+    ``TranslatorSMT2`` (see ``ir_smt.build_overflow_script``). Gate
+    conditions still route through the legacy ``_gate_to_smt`` string
+    encoder because gate parsing operates on decompiled pseudocode,
+    not IR. Every gate ``_gate_to_smt`` cannot encode is recorded in
+    ``unsupported_nodes`` -- callers surface that in
+    ``proof_coverage``.
     """
-    lines: list[str] = []
-    lines.append("; Auto-generated overflow proof")
-    lines.append(f"; Operands: {operands}")
-    lines.append(f"; Gates: {len(gates)}")
-    lines.append("")
-
-    # Declare all variables we might need
+    # Extract the additional variables the gate encoder may reference.
     all_vars: set[str] = set()
     for op in operands:
         if not op.isdigit() and not op.startswith("0x"):
             all_vars.add(op)
-
-    # Extract variable names from gate conditions
     for gate in gates:
         cond = gate.get("condition", "")
-        for var_match in re.finditer(r'\b(v\d+|a\d+)\b', cond):
+        for var_match in re.finditer(r"\b(v\d+|a\d+)\b", cond):
             all_vars.add(var_match.group(1))
 
-    for var in sorted(all_vars):
-        lines.append(f"(declare-const {var} (_ BitVec {width}))")
-    lines.append("")
-
-    # Gates represent conditions that DIVERT control flow (return/break).
-    # At the sink, none of them fired, so their NEGATIONS hold.
+    # Encode gates that reference only the known variables.
+    extra_asserts: list[str] = []
     gates_encoded = 0
     unsupported_nodes: list[str] = []
     for gate in gates:
@@ -195,40 +358,89 @@ def _build_overflow_script(
         cond = gate.get("condition", "")
         smt_constraint = _gate_to_smt(cond, gate_type, all_vars, width)
         if smt_constraint:
-            lines.append(f"; At sink, gate did NOT fire: NOT({cond[:40]})")
-            lines.append(f"(assert (not {smt_constraint}))")
+            extra_asserts.append(
+                f"; at sink, gate did NOT fire: NOT({cond[:40]})",
+            )
+            extra_asserts.append(f"(assert (not {smt_constraint}))")
             gates_encoded += 1
         else:
             unsupported_nodes.append(cond)
 
-    # Default constraints: operands are positive (common for sizes)
+    # If an operand is a literal, ``ir_smt`` cannot build the predicate
+    # from ``ExprId``s alone. Fall back to the legacy string builder
+    # for that (rare) shape.
+    if any(op.isdigit() or op.startswith("0x") for op in operands[:2]):
+        return _legacy_overflow_script(operands, gates, width, extra_asserts,
+                                       gates_encoded, unsupported_nodes)
+
+    script = ir_smt.build_overflow_script(
+        operands[:2], width, extra_asserts=extra_asserts,
+    )
+
+    # Append declarations + get-value for gate-only variables so binbit
+    # can hand back a fuller witness.
+    extra_vars = sorted(all_vars - set(operands[:2]))
+    if extra_vars:
+        prelude, tail = script.split("(check-sat)", 1)
+        decls = "\n".join(ir_smt.declare_bitvec(v, width) for v in extra_vars)
+        script = f"{prelude}{decls}\n(check-sat){tail}"
+        # Extend the get-value line.
+        if "(get-value" in script:
+            script = script.replace(
+                "(get-value (",
+                "(get-value (" + " ".join(extra_vars) + " ",
+                1,
+            )
+
+    return script, gates_encoded, unsupported_nodes
+
+
+def _legacy_overflow_script(
+    operands: list[str],
+    gates: list[dict[str, str]],
+    width: int,
+    extra_asserts: list[str],
+    gates_encoded: int,
+    unsupported_nodes: list[str],
+) -> tuple[str, int, list[str]]:
+    """Legacy string-only overflow builder.
+
+    Used when an operand is a literal (``ir_smt`` builds from
+    ``ExprId``s only). Kept intact so the observable output is
+    unchanged for that path; recorded as a fallback construct via
+    the ``unsupported_nodes`` marker ``_LITERAL_OPERAND_FALLBACK``.
+    """
+    all_vars: set[str] = set()
     for op in operands:
+        if not op.isdigit() and not op.startswith("0x"):
+            all_vars.add(op)
+    for gate in gates:
+        for m in re.finditer(r"\b(v\d+|a\d+)\b", gate.get("condition", "")):
+            all_vars.add(m.group(1))
+
+    lines: list[str] = ["(set-logic QF_BV)",
+                        "(set-option :produce-models true)"]
+    for var in sorted(all_vars):
+        lines.append(f"(declare-const {var} (_ BitVec {width}))")
+    lines.extend(extra_asserts)
+    op_a = operands[0] if not (operands[0].isdigit()
+                               or operands[0].startswith("0x")) \
+        else f"(_ bv{_parse_int(operands[0])} {width})"
+    op_b = operands[1] if not (operands[1].isdigit()
+                               or operands[1].startswith("0x")) \
+        else f"(_ bv{_parse_int(operands[1])} {width})"
+    for op in operands[:2]:
         if op in all_vars:
             lines.append(f"(assert (bvsgt {op} (_ bv0 {width})))")
-    lines.append("")
-
-    # Overflow predicate
-    op_a = operands[0] if not operands[0].isdigit() else f"(_ bv{operands[0]} {width})"
-    op_b = operands[1] if not operands[1].isdigit() else f"(_ bv{operands[1]} {width})"
-
-    lines.append("; Overflow predicate: full product != sign-extended truncated product")
-    lines.append(f"(declare-const product_full (_ BitVec {width * 2}))")
     lines.append(
-        f"(assert (= product_full "
-        f"(bvmul ((_ sign_extend {width}) {op_a}) ((_ sign_extend {width}) {op_b}))))"
+        f"(assert (not (= "
+        f"(bvmul ((_ sign_extend {width}) {op_a}) ((_ sign_extend {width}) {op_b})) "
+        f"((_ sign_extend {width}) (bvmul {op_a} {op_b})))))",
     )
-    lines.append(
-        f"(assert (not (= product_full "
-        f"((_ sign_extend {width}) (bvmul {op_a} {op_b})))))"
-    )
-    lines.append("")
     lines.append("(check-sat)")
-
-    # Get witness values
-    witness_vars = " ".join(sorted(all_vars))
-    if witness_vars:
-        lines.append(f"(get-value ({witness_vars}))")
-
+    if all_vars:
+        lines.append(f"(get-value ({' '.join(sorted(all_vars))}))")
+    unsupported_nodes = list(unsupported_nodes) + ["_LITERAL_OPERAND_FALLBACK"]
     return "\n".join(lines), gates_encoded, unsupported_nodes
 
 
@@ -309,29 +521,31 @@ def prove_predicate_opaque(
     Returns:
         Dict with opaque (bool), always_true/always_false, and proof.
     """
-    # Build declarations
-    decls = "\n".join(f"(declare-const {v} (_ BitVec {width}))" for v in variables)
-
-    # Encode the condition as a boolean (best-effort from C-like expression)
-    smt_cond = _condition_to_smt(condition_expr, variables, width)
-    if not smt_cond:
+    smt_cond, decls, unsupported = _ir_translate_c_condition(
+        condition_expr, variables, width,
+    )
+    if smt_cond is None:
         return {
             "opaque": False,
             "always_true": False,
             "always_false": False,
             "reason": f"Cannot encode condition: {condition_expr}",
+            "unsupported_nodes": unsupported,
         }
 
-    # Test 1: can the condition be true?
-    script_true = f"""{decls}
-(assert {smt_cond})
-(check-sat)"""
-    result_true = solve_smtlib(script_true, timeout_ms=timeout_ms)
+    # Ensure every declared variable has a decl even when the IR path
+    # only observed a subset (guarantees a valid ``get-value``).
+    seen_names = {v for v in variables}
+    have = {d.split()[1] for d in decls if d.startswith("(declare-fun ")}
+    for v in variables:
+        if v not in have:
+            decls.append(ir_smt.declare_bitvec(v, width))
+    del seen_names
 
-    # Test 2: can the condition be false?
-    script_false = f"""{decls}
-(assert (not {smt_cond}))
-(check-sat)"""
+    script_true, script_false = ir_smt.build_predicate_scripts(
+        smt_cond, decls, variables, width,
+    )
+    result_true = solve_smtlib(script_true, timeout_ms=timeout_ms)
     result_false = solve_smtlib(script_false, timeout_ms=timeout_ms)
 
     can_be_true = result_true["result"] == "sat"
@@ -388,22 +602,23 @@ def prove_equivalence(
     Returns:
         Dict with equivalent (bool) and counterexample if not.
     """
-    decls = "\n".join(f"(declare-const {v} (_ BitVec {width}))" for v in variables)
+    smt_a, decls_a, bad_a = _ir_translate_c_expr(expr_a, variables, width)
+    smt_b, decls_b, bad_b = _ir_translate_c_expr(expr_b, variables, width)
 
-    smt_a = _expr_to_smt(expr_a, variables, width)
-    smt_b = _expr_to_smt(expr_b, variables, width)
-
-    if not smt_a or not smt_b:
+    if smt_a is None or smt_b is None:
         return {
             "equivalent": None,
             "reason": f"Cannot encode: a={expr_a}, b={expr_b}",
+            "unsupported_nodes": bad_a + bad_b,
         }
 
-    script = f"""{decls}
-(assert (not (= {smt_a} {smt_b})))
-(check-sat)
-(get-value ({" ".join(variables)}))"""
+    decls = list(dict.fromkeys(decls_a + decls_b))
+    have = {d.split()[1] for d in decls if d.startswith("(declare-fun ")}
+    for v in variables:
+        if v not in have:
+            decls.append(ir_smt.declare_bitvec(v, width))
 
+    script = ir_smt.build_equivalence_script(smt_a, smt_b, decls, variables)
     result = solve_smtlib(script, timeout_ms=timeout_ms)
 
     if result["result"] == "unsat":

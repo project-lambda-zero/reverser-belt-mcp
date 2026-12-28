@@ -66,12 +66,9 @@ def test_generate_cache_success(_mock_is_file, custom_tmp_dir):
         {"name": ".text", "virtual_address": 0x1000, "virtual_size": 0x2000},
     ]
 
-    # Mock PEReader to prevent file access / fallback logic
-    with patch("reverser_belt_mcp.function_index.PEReader") as mock_pe_reader_class:
-        mock_pe = MagicMock()
-        mock_pe.iter_strings.return_value = []
-        mock_pe_reader_class.return_value = mock_pe
-
+    # Call-edge enrichment (miasm) needs a real binary; stub it empty so the
+    # test exercises generate_cache's index-writing contract on a synthetic path.
+    with patch("reverser_belt_mcp.function_index.build_call_edges", return_value={}):
         # Run cache generator
         generate_cache(
             binary_path=binary_path,
@@ -81,20 +78,17 @@ def test_generate_cache_success(_mock_is_file, custom_tmp_dir):
             lief_backend=lief_backend,
         )
 
-    # Verify directory structure
+    # generate_cache writes only the function index. Per-function pseudocode is
+    # filled lazily by the worker on demand, so no decompile files are
+    # pre-populated (that eager pass is what hung the worker on large images).
     sha_dir = custom_tmp_dir / sha256
     assert sha_dir.is_dir()
     assert (sha_dir / "index.json").is_file()
     assert (sha_dir / "decompile").is_dir()
-    assert (sha_dir / "decompile" / "0x1000.json").is_file()
-    assert (sha_dir / "decompile" / "sub_1000.json").is_file()
-    assert (sha_dir / "decompile" / "0x2000.json").is_file()
-    assert (sha_dir / "decompile" / "sub_2000.json").is_file()
+    assert list((sha_dir / "decompile").iterdir()) == []
 
-    # Now verify CacheReader loads the emitted files cleanly
+    # index.json is a bare JSON list that every existing reader understands.
     reader = CacheReader(custom_tmp_dir)
-
-    # 1. Load index
     index_data = reader.load_index(sha256)
     assert index_data is not None
     assert len(index_data) == 2
@@ -103,37 +97,12 @@ def test_generate_cache_success(_mock_is_file, custom_tmp_dir):
     assert index_data[1]["name"] == "sub_2000"
     assert index_data[1]["address"] == "0x2000"
 
-    # 2. Get decompile by exact address
-    dec_addr_1 = reader.get_decompile(sha256, "0x1000")
-    assert dec_addr_1 is not None
-    assert dec_addr_1["name"] == "sub_1000"
-    assert "void sub_1000()" in dec_addr_1["pseudocode"]
-    assert dec_addr_1["status"] == "ready"
-
-    # 3. Get decompile by exact name
-    dec_name_1 = reader.get_decompile(sha256, "sub_1000")
-    assert dec_name_1 is not None
-    assert dec_name_1["address"] == "0x1000"
-    assert "void sub_1000()" in dec_name_1["pseudocode"]
-
-    # 4. Remove name-based decompile file to force name->address resolution via index
-    (sha_dir / "decompile" / "sub_1000.json").unlink()
-
-    dec_resolved = reader.get_decompile(sha256, "sub_1000")
-    assert dec_resolved is not None
-    assert dec_resolved["address"] == "0x1000"
-    assert "void sub_1000()" in dec_resolved["pseudocode"]
-
-    # 5. Check generation integration
-    generation_info = reader.check_staleness(sha256, sha_dir / "index.json")
-    assert generation_info["stale"] is False
-    assert generation_info["generation"] == 0
-    assert generation_info["cache_generation"] == 0
-
 
 @patch("pathlib.Path.is_file", return_value=True)
-def test_generate_cache_with_errors(_mock_is_file, custom_tmp_dir):
-    """Test decompile-all error propagation during cache generation."""
+def test_generate_cache_enrichment_failure_is_non_fatal(_mock_is_file, custom_tmp_dir):
+    """A failing enrichment pass must not abort cache generation. The index is
+    still written from the inventory so the build never hangs and the function
+    set is never lost."""
     sha256 = "b" * 64
     binary_path = "dummy.exe"
 
@@ -143,73 +112,18 @@ def test_generate_cache_with_errors(_mock_is_file, custom_tmp_dir):
         "count": 1,
         "functions": [{"name": "sub_1000", "address": 0x1000}],
     }
-    # decompile_all raises exception
-    kuna_cli.decompile_all.side_effect = Exception("Subprocess timed out or failed")
-
     lief_backend = MagicMock(spec=LiefBackend)
     lief_backend.get_imports.return_value = []
-    lief_backend.get_segments.return_value = []
+    lief_backend.get_segments.return_value = [
+        {"name": ".text", "virtual_address": 0x1000, "virtual_size": 0x1000},
+    ]
 
-    with patch("reverser_belt_mcp.function_index.PEReader") as mock_pe_reader_class:
-        mock_pe = MagicMock()
-        mock_pe.iter_strings.return_value = []
-        mock_pe_reader_class.return_value = mock_pe
-
-        with pytest.raises(RuntimeError) as exc_info:
-            generate_cache(
-                binary_path=binary_path,
-                cache_dir=custom_tmp_dir,
-                sha256=sha256,
-                kuna_cli=kuna_cli,
-                lief_backend=lief_backend,
-            )
-        assert "Kuna decompile-all failed" in str(exc_info.value)
-
-
-@patch("pathlib.Path.is_file", return_value=True)
-def test_generate_cache_function_error_recovery(_mock_is_file, custom_tmp_dir):
-    """Test that function-level decompile errors are saved correctly without aborting."""
-    sha256 = "c" * 64
-    binary_path = "dummy.exe"
-
-    kuna_cli = MagicMock(spec=KunaCLI)
-    kuna_cli.functions.return_value = {
-        "binary": binary_path,
-        "count": 2,
-        "functions": [
-            {"name": "sub_1000", "address": 0x1000},
-            {"name": "sub_2000", "address": 0x2000},
-        ],
-    }
-    kuna_cli.decompile_all.return_value = {
-        "binary": binary_path,
-        "count": 2,
-        "functions": [
-            {
-                "name": "sub_1000",
-                "address": 0x1000,
-                "address_hex": "0x1000",
-                "code": "",
-                "error": "Decompilation timed out",
-            },
-            {
-                "name": "sub_2000",
-                "address": 0x2000,
-                "address_hex": "0x2000",
-                "code": "void sub_2000() {}",
-            },
-        ],
-    }
-
-    lief_backend = MagicMock(spec=LiefBackend)
-    lief_backend.get_imports.return_value = []
-    lief_backend.get_segments.return_value = []
-
-    with patch("reverser_belt_mcp.function_index.PEReader") as mock_pe_reader_class:
-        mock_pe = MagicMock()
-        mock_pe.iter_strings.return_value = []
-        mock_pe_reader_class.return_value = mock_pe
-
+    # Call-edge enrichment raises; generate_cache must still write the index
+    # from the inventory rather than abort or hang.
+    with patch(
+        "reverser_belt_mcp.function_index.build_call_edges",
+        side_effect=RuntimeError("miasm edge build failed"),
+    ):
         generate_cache(
             binary_path=binary_path,
             cache_dir=custom_tmp_dir,
@@ -218,18 +132,13 @@ def test_generate_cache_function_error_recovery(_mock_is_file, custom_tmp_dir):
             lief_backend=lief_backend,
         )
 
-    # Verify both are written
+    sha_dir = custom_tmp_dir / sha256
+    assert (sha_dir / "index.json").is_file()
     reader = CacheReader(custom_tmp_dir)
-
-    # sub_1000 has error
-    dec_1 = reader.get_decompile(sha256, "0x1000")
-    assert dec_1 is not None
-    assert dec_1["pseudocode"] is None
-    assert "Decompilation timed out" in dec_1["error"]
-    assert dec_1["status"] == "ready"
-
-    # sub_2000 is ok
-    dec_2 = reader.get_decompile(sha256, "0x2000")
-    assert dec_2 is not None
-    assert dec_2["pseudocode"] == "void sub_2000() {}"
-    assert "error" not in dec_2
+    index_data = reader.load_index(sha256)
+    assert index_data is not None
+    assert len(index_data) == 1
+    assert index_data[0]["name"] == "sub_1000"
+    # Inventory-only: no call edges were recovered.
+    assert index_data[0]["callees"] == []
+    assert index_data[0]["callers"] == []
